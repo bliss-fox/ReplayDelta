@@ -1,0 +1,6 @@
+cross.mcap | synthetic | one indexed, uncompressed file; two independent books
+FileOrder inputs(id#seq@log_ns): A#1@300 B#2@100 S1#3@400 S2#4@500 | trades(taker->maker): S1->A(10@100) S2->B(10@100) | final_bids=0 final_asks=0
+LogTimeOrder inputs(id#seq@log_ns): B#2@100 A#1@300 S1#3@400 S2#4@500 | trades(taker->maker): S1->B(10@100) S2->A(10@100) | final_bids=0 final_asks=0
+first_input_difference position=1 FileOrder=A#1@300 LogTimeOrder=B#2@100
+first_trade_difference position=1 FileOrder=S1->A(10@100) LogTimeOrder=S1->B(10@100)
+PASS: same file, different input order, different fills, same empty final book.

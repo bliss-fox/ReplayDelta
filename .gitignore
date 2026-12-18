@@ -1,0 +1,13 @@
+/experiments/build/
+/experiments/s0/
+/experiments/s6/
+/experiments/s17/
+**/__pycache__/
+*.pyc
+.vs/
+.env
+.env.*
+*.user
+*.db
+*.db-shm
+*.db-wal

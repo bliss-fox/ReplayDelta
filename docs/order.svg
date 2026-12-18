@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="282" viewBox="0 0 940 282" role="img" aria-labelledby="title desc">
+  <title id="title">ReplayDelta · 一份归档，两条轨迹</title>
+  <desc id="desc">A 和 B 的读取顺序交换，第一笔卖单的对手方随之改变。两次终盘都为空。</desc>
+  <style>
+    text { font-family:system-ui,-apple-system,"Microsoft YaHei",sans-serif; font-size:25px; font-weight:600; text-anchor:middle; fill:#254937 }
+    .hint { font-size:21px; font-weight:500; fill:#4b6b5b }
+    .paper { fill:#f7f6e9 } .line { stroke:#b7c8b8; stroke-width:2 }
+    .block { fill:#e6ebdb } .gold {fill:#f8d892} .blue {fill:#c7e6e6}
+    .emph {fill:#92500c} .leaf {fill:#256044} .ok {fill:#d7ebc9}
+    .mono {font-family:ui-monospace,Consolas,monospace; font-weight:700; font-size:27px}
+    @media(prefers-color-scheme:dark) {
+      text { fill:#e8f1e5 } .hint {fill:#b3cabc} .paper {fill:#142920}
+      .line {stroke:#486254} .block{fill:#243f33} .gold {fill:#664421}
+      .blue {fill:#1b5054} .emph {fill:#ffd185} .leaf {fill:#b8e7be} .ok {fill:#265239}
+    }
+  </style>
+  <rect class="paper" width="940" height="282" rx="22"/>
+  <g class="line" fill="none"><path d="M28 64H912 M28 161H912 M28 248H912"/><path d="M182 112H601 M182 208H601" stroke-width="3"/></g>
+  <text class="hint" x="96" y="43">读取策略</text>
+  <text class="hint" x="386" y="43">实际输入顺序</text>
+  <text class="hint" x="710" y="43">S1 的买方</text>
+  <text class="hint" x="855" y="43">终盘</text>
+  <text x="96" y="120">文件顺序</text>
+  <rect class="gold" x="184" y="84" width="78" height="56" rx="12"/><text class="mono" x="223" y="121">A</text>
+  <rect class="blue" x="294" y="84" width="78" height="56" rx="12"/><text class="mono" x="333" y="121">B</text>
+  <rect class="block" x="404" y="84" width="78" height="56" rx="12"/><text class="mono" x="443" y="121">S1</text>
+  <rect class="block" x="514" y="84" width="78" height="56" rx="12"/><text class="mono" x="553" y="121">S2</text>
+  <text class="hint" x="628" y="119">→</text>
+  <circle class="gold" cx="710" cy="112" r="29"/><text class="mono" x="710" y="121">A</text>
+  <text x="855" y="120">空</text>
+  <text x="96" y="216">记录时间</text>
+  <rect class="blue" x="184" y="180" width="78" height="56" rx="12"/><text class="mono" x="223" y="217">B</text>
+  <rect class="gold" x="294" y="180" width="78" height="56" rx="12"/><text class="mono" x="333" y="217">A</text>
+  <rect class="block" x="404" y="180" width="78" height="56" rx="12"/><text class="mono" x="443" y="217">S1</text>
+  <rect class="block" x="514" y="180" width="78" height="56" rx="12"/><text class="mono" x="553" y="217">S2</text>
+  <text class="hint" x="628" y="215">→</text>
+  <circle class="blue" cx="710" cy="208" r="29"/><text class="mono" x="710" y="217">B</text>
+  <text x="855" y="216">空</text>
+  <text class="hint" x="470" y="274">记录时间（ns）　A 300　·　B 100　·　S1 400　·　S2 500</text>
+</svg>

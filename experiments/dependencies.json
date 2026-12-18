@@ -1,0 +1,192 @@
+[
+  {
+    "file": "s0/cpp/mcap/include/mcap/crc32.hpp",
+    "url": "https://raw.githubusercontent.com/foxglove/mcap/549a592c16a0c4f5672bc659da9a57eb812c8480/cpp/mcap/include/mcap/crc32.hpp",
+    "sha256": "90be0096e2189dd5b9ca610cd351409e1d0993a458a9a739e110dde5596b3bb4"
+  },
+  {
+    "file": "s0/cpp/mcap/include/mcap/errors.hpp",
+    "url": "https://raw.githubusercontent.com/foxglove/mcap/549a592c16a0c4f5672bc659da9a57eb812c8480/cpp/mcap/include/mcap/errors.hpp",
+    "sha256": "698c82eb71c7db4a8a31a40e6e4b66785d08372bcbc97ba4b2b5a9a02f378e14"
+  },
+  {
+    "file": "s0/cpp/mcap/include/mcap/internal.hpp",
+    "url": "https://raw.githubusercontent.com/foxglove/mcap/549a592c16a0c4f5672bc659da9a57eb812c8480/cpp/mcap/include/mcap/internal.hpp",
+    "sha256": "d920485df88b1798f2141bfa8ea6d57eaf1decac8fa8dd4093a6f74a08038d81"
+  },
+  {
+    "file": "s0/cpp/mcap/include/mcap/intervaltree.hpp",
+    "url": "https://raw.githubusercontent.com/foxglove/mcap/549a592c16a0c4f5672bc659da9a57eb812c8480/cpp/mcap/include/mcap/intervaltree.hpp",
+    "sha256": "62c17bb11e811b8ef7ca72b3eca5f4014f4e27049125ac065bc60fcc2f605016"
+  },
+  {
+    "file": "s0/cpp/mcap/include/mcap/mcap.hpp",
+    "url": "https://raw.githubusercontent.com/foxglove/mcap/549a592c16a0c4f5672bc659da9a57eb812c8480/cpp/mcap/include/mcap/mcap.hpp",
+    "sha256": "996cd1457e8ca5fbfcb0a178f765e1ec1f1a8c389a56aa7f0f2d4bc9fc806cc7"
+  },
+  {
+    "file": "s0/cpp/mcap/include/mcap/read_job_queue.hpp",
+    "url": "https://raw.githubusercontent.com/foxglove/mcap/549a592c16a0c4f5672bc659da9a57eb812c8480/cpp/mcap/include/mcap/read_job_queue.hpp",
+    "sha256": "d4faab3749c538f7a57f9e84ddaf1036a2ee6d9500fcf553715ed0ca51ce4b1a"
+  },
+  {
+    "file": "s0/cpp/mcap/include/mcap/reader.hpp",
+    "url": "https://raw.githubusercontent.com/foxglove/mcap/549a592c16a0c4f5672bc659da9a57eb812c8480/cpp/mcap/include/mcap/reader.hpp",
+    "sha256": "4f603ec6a24bd4f2ac67b8111bea45c091c629bc40ffd84a6bbfb06ce1da7bc6"
+  },
+  {
+    "file": "s0/cpp/mcap/include/mcap/reader.inl",
+    "url": "https://raw.githubusercontent.com/foxglove/mcap/549a592c16a0c4f5672bc659da9a57eb812c8480/cpp/mcap/include/mcap/reader.inl",
+    "sha256": "a21265ae22dccdd14e1869d8d2876285eca5716838b94f89e0b956202bcd0c50"
+  },
+  {
+    "file": "s0/cpp/mcap/include/mcap/types.hpp",
+    "url": "https://raw.githubusercontent.com/foxglove/mcap/549a592c16a0c4f5672bc659da9a57eb812c8480/cpp/mcap/include/mcap/types.hpp",
+    "sha256": "e9c49210ed076f80bdcf5081a2dd1bf71ff760074de7b30a5de232d50e2b4ab8"
+  },
+  {
+    "file": "s0/cpp/mcap/include/mcap/types.inl",
+    "url": "https://raw.githubusercontent.com/foxglove/mcap/549a592c16a0c4f5672bc659da9a57eb812c8480/cpp/mcap/include/mcap/types.inl",
+    "sha256": "25ab0ee3cf5440f8996ff363097d256065b75c20abfc5a3f510aeaccce4715db"
+  },
+  {
+    "file": "s0/cpp/mcap/include/mcap/visibility.hpp",
+    "url": "https://raw.githubusercontent.com/foxglove/mcap/549a592c16a0c4f5672bc659da9a57eb812c8480/cpp/mcap/include/mcap/visibility.hpp",
+    "sha256": "c284c4ab50a3167071aadd442902f2b8ce7f4ecfe95060d69951ef91327482b5"
+  },
+  {
+    "file": "s0/cpp/mcap/include/mcap/writer.hpp",
+    "url": "https://raw.githubusercontent.com/foxglove/mcap/549a592c16a0c4f5672bc659da9a57eb812c8480/cpp/mcap/include/mcap/writer.hpp",
+    "sha256": "9a7db79e0d1216089aa12a19d34caacd35d3e95ff7a0a1666fef577fc4a876fc"
+  },
+  {
+    "file": "s0/cpp/mcap/include/mcap/writer.inl",
+    "url": "https://raw.githubusercontent.com/foxglove/mcap/549a592c16a0c4f5672bc659da9a57eb812c8480/cpp/mcap/include/mcap/writer.inl",
+    "sha256": "02b5c221470c69e0c6fadb5db5048c77c50e152c281b536189cb13e2913e317c"
+  },
+  {
+    "file": "s0/cpp/mcap/LICENSE",
+    "url": "https://raw.githubusercontent.com/foxglove/mcap/549a592c16a0c4f5672bc659da9a57eb812c8480/cpp/mcap/LICENSE",
+    "sha256": "da11235665c17d4c1634072dae92b8ba1b38d6fdde2ccf19a6bbede33253f58d"
+  },
+  {
+    "file": "s6/src/book/bbo_listener.h",
+    "url": "https://raw.githubusercontent.com/enewhuis/liquibook/891f39d0cfe78f8202535da75af9a6b4480eeeaa/src/book/bbo_listener.h",
+    "sha256": "6fc3472c31276a4d74d9ea81699dcaf1476644d9ff4c5853a8e7620b0ddfe215"
+  },
+  {
+    "file": "s6/src/book/callback.h",
+    "url": "https://raw.githubusercontent.com/enewhuis/liquibook/891f39d0cfe78f8202535da75af9a6b4480eeeaa/src/book/callback.h",
+    "sha256": "3eb6d046a9cfc2d063fdfd34073fd4f6996b312a0467b1774741ad7eea9bbf89"
+  },
+  {
+    "file": "s6/src/book/comparable_price.h",
+    "url": "https://raw.githubusercontent.com/enewhuis/liquibook/891f39d0cfe78f8202535da75af9a6b4480eeeaa/src/book/comparable_price.h",
+    "sha256": "4198293ee469e8aadb0dabca864a7f697f7b95b6ed88e6cdb1659e7345f77de2"
+  },
+  {
+    "file": "s6/src/book/depth.h",
+    "url": "https://raw.githubusercontent.com/enewhuis/liquibook/891f39d0cfe78f8202535da75af9a6b4480eeeaa/src/book/depth.h",
+    "sha256": "f15fa07a3e188096477b6dc72c0130965117cec39889770f56d834ecceb4214c"
+  },
+  {
+    "file": "s6/src/book/depth_constants.h",
+    "url": "https://raw.githubusercontent.com/enewhuis/liquibook/891f39d0cfe78f8202535da75af9a6b4480eeeaa/src/book/depth_constants.h",
+    "sha256": "26aa84ebd561b3d84a071a95c53f26715e709b626a761f4deb971b650428c4d4"
+  },
+  {
+    "file": "s6/src/book/depth_level.h",
+    "url": "https://raw.githubusercontent.com/enewhuis/liquibook/891f39d0cfe78f8202535da75af9a6b4480eeeaa/src/book/depth_level.h",
+    "sha256": "7744f9f3e893bb208f372c6ac2ba970d045112442f865725a503b7973bd4dc03"
+  },
+  {
+    "file": "s6/src/book/depth_listener.h",
+    "url": "https://raw.githubusercontent.com/enewhuis/liquibook/891f39d0cfe78f8202535da75af9a6b4480eeeaa/src/book/depth_listener.h",
+    "sha256": "7e4ba659e1610b2e1b77f7d45ebfc38b9be10f710ea34661f09b76bc5ff7f1dc"
+  },
+  {
+    "file": "s6/src/book/depth_order_book.h",
+    "url": "https://raw.githubusercontent.com/enewhuis/liquibook/891f39d0cfe78f8202535da75af9a6b4480eeeaa/src/book/depth_order_book.h",
+    "sha256": "3c3dde851b68e4bd9178334b7878c7a77e49628df219b1e1e64f4e203f94e99d"
+  },
+  {
+    "file": "s6/src/book/logger.h",
+    "url": "https://raw.githubusercontent.com/enewhuis/liquibook/891f39d0cfe78f8202535da75af9a6b4480eeeaa/src/book/logger.h",
+    "sha256": "07ee5426b0febc2440d1f137bde34fcbbd06c8168c3f1a1729bf7d5a99cebee2"
+  },
+  {
+    "file": "s6/src/book/order.h",
+    "url": "https://raw.githubusercontent.com/enewhuis/liquibook/891f39d0cfe78f8202535da75af9a6b4480eeeaa/src/book/order.h",
+    "sha256": "483ca138ac71f02c950c8e9ae55e72c524950470e923aae8d59e30297bfb90e5"
+  },
+  {
+    "file": "s6/src/book/order_book.h",
+    "url": "https://raw.githubusercontent.com/enewhuis/liquibook/891f39d0cfe78f8202535da75af9a6b4480eeeaa/src/book/order_book.h",
+    "sha256": "515e5d61ec8dcf2acc154aec5a67ad73dfd0a64df73cf4034ad61b96d1e94590"
+  },
+  {
+    "file": "s6/src/book/order_book_listener.h",
+    "url": "https://raw.githubusercontent.com/enewhuis/liquibook/891f39d0cfe78f8202535da75af9a6b4480eeeaa/src/book/order_book_listener.h",
+    "sha256": "5ccc1c59325d885cd573638646810a53d3451dc625ed2bf9bab1460636a516f0"
+  },
+  {
+    "file": "s6/src/book/order_listener.h",
+    "url": "https://raw.githubusercontent.com/enewhuis/liquibook/891f39d0cfe78f8202535da75af9a6b4480eeeaa/src/book/order_listener.h",
+    "sha256": "737abcab7238291941b5906370a2db49daaf0373cbee8bbd6659040a65531014"
+  },
+  {
+    "file": "s6/src/book/order_tracker.h",
+    "url": "https://raw.githubusercontent.com/enewhuis/liquibook/891f39d0cfe78f8202535da75af9a6b4480eeeaa/src/book/order_tracker.h",
+    "sha256": "8fc2ec5b0c489e8674e7a5a1aa5dde1306eeee7e0a72486d7560060dc3ba8767"
+  },
+  {
+    "file": "s6/src/book/trade_listener.h",
+    "url": "https://raw.githubusercontent.com/enewhuis/liquibook/891f39d0cfe78f8202535da75af9a6b4480eeeaa/src/book/trade_listener.h",
+    "sha256": "75c01282d4e0845fec1e96f02aefc80917644d3c6fd597a829d7ee3673604d17"
+  },
+  {
+    "file": "s6/src/book/types.h",
+    "url": "https://raw.githubusercontent.com/enewhuis/liquibook/891f39d0cfe78f8202535da75af9a6b4480eeeaa/src/book/types.h",
+    "sha256": "e91f9ec037b7ad275cc8bc9ec2b08b0bc3aa88206e0191ac0f8d2eb525788e9b"
+  },
+  {
+    "file": "s6/src/book/version.h",
+    "url": "https://raw.githubusercontent.com/enewhuis/liquibook/891f39d0cfe78f8202535da75af9a6b4480eeeaa/src/book/version.h",
+    "sha256": "87d3b2911d47d376f6ee727949ca888d6fa52bcb6af0b343f8f846694d1c5074"
+  },
+  {
+    "file": "s6/src/simple/simple_order.cpp",
+    "url": "https://raw.githubusercontent.com/enewhuis/liquibook/891f39d0cfe78f8202535da75af9a6b4480eeeaa/src/simple/simple_order.cpp",
+    "sha256": "87b14dab2c39a2f8a9bac3148c712ee46205506bac7b454ac7ac15c5ebcb1c5c"
+  },
+  {
+    "file": "s6/src/simple/simple_order.h",
+    "url": "https://raw.githubusercontent.com/enewhuis/liquibook/891f39d0cfe78f8202535da75af9a6b4480eeeaa/src/simple/simple_order.h",
+    "sha256": "cfc7a0c2549d436aaa48cfe060439d26385b7cbb08acd2287ec9a8744ced0b02"
+  },
+  {
+    "file": "s6/src/simple/simple_order_book.h",
+    "url": "https://raw.githubusercontent.com/enewhuis/liquibook/891f39d0cfe78f8202535da75af9a6b4480eeeaa/src/simple/simple_order_book.h",
+    "sha256": "97ad14824246de545336dcdb765e8f1009220f54b5597fb4e18dd6a21f3d154c"
+  },
+  {
+    "file": "s6/src/liquibook_export.h",
+    "url": "https://raw.githubusercontent.com/enewhuis/liquibook/891f39d0cfe78f8202535da75af9a6b4480eeeaa/src/liquibook_export.h",
+    "sha256": "c0833c568d6c5da26155531122ba2a9b71187836505c6ecac283f88bbd9ff342"
+  },
+  {
+    "file": "s6/license.txt",
+    "url": "https://raw.githubusercontent.com/enewhuis/liquibook/891f39d0cfe78f8202535da75af9a6b4480eeeaa/license.txt",
+    "sha256": "8a7f5aa8ec88a3f7aeffcb57e7dc021766535bc5a8027494312ff87a60cb6b0b"
+  },
+  {
+    "file": "s17/include/rigtorp/SPSCQueue.h",
+    "url": "https://raw.githubusercontent.com/rigtorp/SPSCQueue/cd49c7cb430fbb298d981c1793c0d46348c4c9d5/include/rigtorp/SPSCQueue.h",
+    "sha256": "206b58bf70d62da689a8dcd0063a3f64e09548d8357d2189e34cde6c1c1b3b2d"
+  },
+  {
+    "file": "s17/LICENSE",
+    "url": "https://raw.githubusercontent.com/rigtorp/SPSCQueue/cd49c7cb430fbb298d981c1793c0d46348c4c9d5/LICENSE",
+    "sha256": "21d7e737765bc0c986ee78f16a3e25ee3cb5ad424feece274b64a10654c31912"
+  }
+]
