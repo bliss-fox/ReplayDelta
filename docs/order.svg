@@ -1,40 +1,74 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="940" height="282" viewBox="0 0 940 282" role="img" aria-labelledby="title desc">
   <title id="title">ReplayDelta · 一份归档，两条轨迹</title>
-  <desc id="desc">A 和 B 的读取顺序交换，第一笔卖单的对手方随之改变。两次终盘都为空。</desc>
-  <style>
-    text { font-family:system-ui,-apple-system,"Microsoft YaHei",sans-serif; font-size:25px; font-weight:600; text-anchor:middle; fill:#254937 }
-    .hint { font-size:21px; font-weight:500; fill:#4b6b5b }
-    .paper { fill:#f7f6e9 } .line { stroke:#b7c8b8; stroke-width:2 }
-    .block { fill:#e6ebdb } .gold {fill:#f8d892} .blue {fill:#c7e6e6}
-    .emph {fill:#92500c} .leaf {fill:#256044} .ok {fill:#d7ebc9}
-    .mono {font-family:ui-monospace,Consolas,monospace; font-weight:700; font-size:27px}
-    @media(prefers-color-scheme:dark) {
-      text { fill:#e8f1e5 } .hint {fill:#b3cabc} .paper {fill:#142920}
-      .line {stroke:#486254} .block{fill:#243f33} .gold {fill:#664421}
-      .blue {fill:#1b5054} .emph {fill:#ffd185} .leaf {fill:#b8e7be} .ok {fill:#265239}
-    }
-  </style>
-  <rect class="paper" width="940" height="282" rx="22"/>
-  <g class="line" fill="none"><path d="M28 64H912 M28 161H912 M28 248H912"/><path d="M182 112H601 M182 208H601" stroke-width="3"/></g>
-  <text class="hint" x="96" y="43">读取策略</text>
-  <text class="hint" x="386" y="43">实际输入顺序</text>
-  <text class="hint" x="710" y="43">S1 的买方</text>
-  <text class="hint" x="855" y="43">终盘</text>
-  <text x="96" y="120">文件顺序</text>
-  <rect class="gold" x="184" y="84" width="78" height="56" rx="12"/><text class="mono" x="223" y="121">A</text>
-  <rect class="blue" x="294" y="84" width="78" height="56" rx="12"/><text class="mono" x="333" y="121">B</text>
-  <rect class="block" x="404" y="84" width="78" height="56" rx="12"/><text class="mono" x="443" y="121">S1</text>
-  <rect class="block" x="514" y="84" width="78" height="56" rx="12"/><text class="mono" x="553" y="121">S2</text>
-  <text class="hint" x="628" y="119">→</text>
-  <circle class="gold" cx="710" cy="112" r="29"/><text class="mono" x="710" y="121">A</text>
-  <text x="855" y="120">空</text>
-  <text x="96" y="216">记录时间</text>
-  <rect class="blue" x="184" y="180" width="78" height="56" rx="12"/><text class="mono" x="223" y="217">B</text>
-  <rect class="gold" x="294" y="180" width="78" height="56" rx="12"/><text class="mono" x="333" y="217">A</text>
-  <rect class="block" x="404" y="180" width="78" height="56" rx="12"/><text class="mono" x="443" y="217">S1</text>
-  <rect class="block" x="514" y="180" width="78" height="56" rx="12"/><text class="mono" x="553" y="217">S2</text>
-  <text class="hint" x="628" y="215">→</text>
-  <circle class="blue" cx="710" cy="208" r="29"/><text class="mono" x="710" y="217">B</text>
-  <text x="855" y="216">空</text>
-  <text class="hint" x="470" y="274">记录时间（ns）　A 300　·　B 100　·　S1 400　·　S2 500</text>
+  <desc id="desc">A 和 B 的读取顺序交换，第一笔卖单的对手方随之改变。文件顺序下 S1 与 A 成交，按记录时间读取时 S1 与 B 成交。两次终盘都为空。</desc>
+  <defs>
+    <linearGradient id="spectrum" x2="100%" y2="0%">
+      <stop stop-color="#73e5ff"/>
+      <stop offset=".52" stop-color="#768fe8"/>
+      <stop offset="1" stop-color="#ccadff"/>
+    </linearGradient>
+    <linearGradient id="header" x2="100%" y2="0%">
+      <stop stop-color="#102338"/>
+      <stop offset=".6" stop-color="#151a31"/>
+      <stop offset="1" stop-color="#251c39"/>
+    </linearGradient>
+    <style>
+      text { font: 600 25px system-ui, "Microsoft YaHei", sans-serif; fill:#edf2ff; text-anchor:middle }
+      .label { font-size:22px; font-weight:500; fill:#c2cfea }
+      .id { font: 600 29px ui-monospace, Consolas, monospace }
+      .time { font: 500 22px ui-monospace, Consolas, monospace; fill:#dae4fa }
+      .cyan { fill:#83e3fa } .iris { fill:#cdbeff }
+      .rule { stroke:#33405d; fill:none }
+      .signal { fill:none; stroke:#8196bc; stroke-width:1.6 }
+    </style>
+    <g id="track">
+      <path class="signal" d="M262 0h32m78 0h32m78 0h32m78 0h46m-8-6 8 6-8 6"/>
+      <path d="M404-23h78v46h-78z M514-23h78v46h-78z" fill="#161e34" stroke="#475373"/>
+      <text class="id" x="443" y="10">S1</text>
+      <text class="id" x="553" y="10">S2</text>
+      <text x="860" y="9">空</text>
+    </g>
+    <g id="a">
+      <rect x="-39" y="-23" width="78" height="46" fill="#102a3c" stroke="#39778d"/>
+      <text class="id cyan" y="10">A</text>
+    </g>
+    <g id="b">
+      <rect x="-39" y="-23" width="78" height="46" fill="#221e3d" stroke="#67588c"/>
+      <text class="id iris" y="10">B</text>
+    </g>
+  </defs>
+  <rect width="940" height="282" fill="#0c1020"/>
+  <path fill="url(#header)" d="M0 0h940v58H0z"/>
+  <path class="rule" d="M0 58.5h940M24 142.5h892M0 226.5h940M160.5 58v168m630-168v168"/>
+  <path d="M0 1.5h940" stroke="url(#spectrum)" stroke-width="3"/>
+  <text class="label" x="84" y="39">读取策略</text>
+  <text class="label" x="388" y="39">实际输入顺序</text>
+  <text class="label" x="712" y="39">S1 的买方</text>
+  <text class="label" x="860" y="39">终盘</text>
+  <g xmlns:xlink="http://www.w3.org/1999/xlink">
+    <g transform="translate(0 100)">
+      <text x="84" y="9">文件顺序</text>
+      <use xlink:href="#track"/>
+      <use xlink:href="#a" x="223"/>
+      <use xlink:href="#b" x="333"/>
+      <path d="M687-19h-9v38h9m50 0h9v-38h-9" fill="none" stroke="#83e3fa" stroke-width="2"/>
+      <text class="id cyan" x="712" y="10">A</text>
+    </g>
+    <g transform="translate(0 184)">
+      <text x="84" y="9">记录时间</text>
+      <use xlink:href="#track"/>
+      <use xlink:href="#b" x="223"/>
+      <use xlink:href="#a" x="333"/>
+      <path d="M687-19h-9v38h9m50 0h9v-38h-9" fill="none" stroke="#cdbeff" stroke-width="2"/>
+      <text class="id iris" x="712" y="10">B</text>
+    </g>
+  </g>
+  <g transform="translate(0 255)">
+    <path d="M28 0h8l4-8 6 16 5-8h10" stroke="#efc58b" stroke-width="2" fill="none"/>
+    <text class="label" x="162" y="7">记录时间（ns）</text>
+    <text class="time" x="332" y="7"><tspan class="cyan">A</tspan> 300</text>
+    <text class="time" x="486" y="7"><tspan class="iris">B</tspan> 100</text>
+    <text class="time" x="649" y="7">S1 400</text>
+    <text class="time" x="821" y="7">S2 500</text>
+  </g>
 </svg>
