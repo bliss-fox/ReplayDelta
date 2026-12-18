@@ -121,3 +121,7 @@ try {
 For the Python-only experiment, run `python -B sqlite-check/check_sqlite.py` from `experiments`. It regenerates the adjacent `result.txt`. To preserve the checked-in record, run a copy of the script in an empty directory.
 
 [完整环境与四组复现方法 / Reproduction guide](experiments/README.md) · [归档样本 / Sample trace](experiments/cross-check/cross.mcap) · [原始输出 / Expected output](experiments/cross-check/result.txt)
+
+## 维护与交接 · Project handoff
+
+[项目愿景 / Vision](docs/PROJECT_VISION.md) · [技术取舍与经验 / Engineering memory](docs/PROJECT_MEMORY.md) · [当前交接 / Current handoff](docs/CURRENT_HANDOFF.md) · [换机核对 / Migration](docs/PROJECT_MEMORY.md#move) · [接手约定 / Agent guide](AGENTS.md)
