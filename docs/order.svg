@@ -2,72 +2,72 @@
   <title id="title">ReplayDelta · 一份归档，两条轨迹</title>
   <desc id="desc">A 和 B 的读取顺序交换，第一笔卖单的对手方随之改变。文件顺序下 S1 与 A 成交，按记录时间读取时 S1 与 B 成交。两次终盘都为空。</desc>
   <defs>
-    <linearGradient id="spectrum" x2="100%" y2="0%">
-      <stop stop-color="#73e5ff"/>
-      <stop offset=".52" stop-color="#768fe8"/>
-      <stop offset="1" stop-color="#ccadff"/>
-    </linearGradient>
-    <linearGradient id="header" x2="100%" y2="0%">
-      <stop stop-color="#102338"/>
-      <stop offset=".6" stop-color="#151a31"/>
-      <stop offset="1" stop-color="#251c39"/>
-    </linearGradient>
     <style>
-      text { font: 600 25px system-ui, "Microsoft YaHei", sans-serif; fill:#edf2ff; text-anchor:middle }
-      .label { font-size:22px; font-weight:500; fill:#c2cfea }
-      .id { font: 600 29px ui-monospace, Consolas, monospace }
-      .time { font: 500 22px ui-monospace, Consolas, monospace; fill:#dae4fa }
-      .cyan { fill:#83e3fa } .iris { fill:#cdbeff }
-      .rule { stroke:#33405d; fill:none }
-      .signal { fill:none; stroke:#8196bc; stroke-width:1.6 }
+      text { font: 600 25px system-ui, "Microsoft YaHei", sans-serif; fill:#103c38; text-anchor:middle }
+      .label { font-size:22px; font-weight:600; fill:#fff }
+      .id { font: 700 29px ui-monospace, Consolas, monospace }
+      .time { font: 600 22px ui-monospace, Consolas, monospace }
+      .green { fill:#006c54 } .blue { fill:#106a9d } .paper { fill:#fff }
+      .rule { stroke:#b1d7cb; fill:none }
+      .signal { fill:none; stroke:#478578; stroke-width:2 }
     </style>
     <g id="track">
-      <path class="signal" d="M262 0h32m78 0h32m78 0h32m78 0h46m-8-6 8 6-8 6"/>
-      <path d="M404-23h78v46h-78z M514-23h78v46h-78z" fill="#161e34" stroke="#475373"/>
+      <path class="signal" d="M240 0H638m-8-6 8 6-8 6"/>
+      <path d="M408-23h78l-8 46h-78z M518-23h78l-8 46h-78z" fill="#e1f1ea" stroke="#80b4a5"/>
       <text class="id" x="443" y="10">S1</text>
       <text class="id" x="553" y="10">S2</text>
-      <text x="860" y="9">空</text>
+      <text x="850" y="9">空</text>
     </g>
     <g id="a">
-      <rect x="-39" y="-23" width="78" height="46" fill="#102a3c" stroke="#39778d"/>
-      <text class="id cyan" y="10">A</text>
+      <path d="M-35-23h78l-8 46h-78z" fill="#008365"/>
+      <text class="id paper" y="10">A</text>
     </g>
     <g id="b">
-      <rect x="-39" y="-23" width="78" height="46" fill="#221e3d" stroke="#67588c"/>
-      <text class="id iris" y="10">B</text>
+      <path d="M-35-23h78l-8 46h-78z" fill="#106a9d"/>
+      <text class="id paper" y="10">B</text>
     </g>
   </defs>
-  <rect width="940" height="282" fill="#0c1020"/>
-  <path fill="url(#header)" d="M0 0h940v58H0z"/>
-  <path class="rule" d="M0 58.5h940M24 142.5h892M0 226.5h940M160.5 58v168m630-168v168"/>
-  <path d="M0 1.5h940" stroke="url(#spectrum)" stroke-width="3"/>
-  <text class="label" x="84" y="39">读取策略</text>
-  <text class="label" x="388" y="39">实际输入顺序</text>
-  <text class="label" x="712" y="39">S1 的买方</text>
-  <text class="label" x="860" y="39">终盘</text>
+  <rect width="940" height="282" fill="#f3fbf7"/>
+  <path fill="#fff" d="M0 58h940v84H0z"/>
+  <path fill="#e3f4eb" d="M0 226h940v56H0z"/>
+  <path class="rule" d="M24 142.5h892M0 226.5h940M160.5 58v168m630-168v168"/>
+  <path fill="#063e40" d="M0 0h940v58H0z"/>
+  <path fill="#008365" d="M0 0h27L6 58H0zm940 0h-17l-21 58h38z"/>
+  <path fill="#ffca4e" d="M30 0h5L14 58H9zm885 0h5l-21 58h-5z"/>
+  <path fill="#fff" opacity=".2" d="M167 15h3l-10 28h-3zm482 0h3l-10 28h-3zm146 0h3l-10 28h-3z"/>
+  <text class="label" x="84" y="38">读取策略</text>
+  <text class="label" x="388" y="38">实际输入顺序</text>
+  <text class="label" x="712" y="38">S1 的买方</text>
+  <text class="label" x="850" y="38">终盘</text>
   <g xmlns:xlink="http://www.w3.org/1999/xlink">
     <g transform="translate(0 100)">
       <text x="84" y="9">文件顺序</text>
       <use xlink:href="#track"/>
       <use xlink:href="#a" x="223"/>
       <use xlink:href="#b" x="333"/>
-      <path d="M687-19h-9v38h9m50 0h9v-38h-9" fill="none" stroke="#83e3fa" stroke-width="2"/>
-      <text class="id cyan" x="712" y="10">A</text>
+      <path d="M679-23h74l-8 46h-74z" fill="#d2f3e6"/>
+      <path d="M679-23h6l-8 46h-6z" fill="#008365"/>
+      <text class="id green" x="712" y="10">A</text>
     </g>
     <g transform="translate(0 184)">
       <text x="84" y="9">记录时间</text>
       <use xlink:href="#track"/>
       <use xlink:href="#b" x="223"/>
       <use xlink:href="#a" x="333"/>
-      <path d="M687-19h-9v38h9m50 0h9v-38h-9" fill="none" stroke="#cdbeff" stroke-width="2"/>
-      <text class="id iris" x="712" y="10">B</text>
+      <path d="M679-23h74l-8 46h-74z" fill="#dceffa"/>
+      <path d="M679-23h6l-8 46h-6z" fill="#106a9d"/>
+      <text class="id blue" x="712" y="10">B</text>
     </g>
   </g>
   <g transform="translate(0 255)">
-    <path d="M28 0h8l4-8 6 16 5-8h10" stroke="#efc58b" stroke-width="2" fill="none"/>
-    <text class="label" x="162" y="7">记录时间（ns）</text>
-    <text class="time" x="332" y="7"><tspan class="cyan">A</tspan> 300</text>
-    <text class="time" x="486" y="7"><tspan class="iris">B</tspan> 100</text>
+    <g transform="translate(46 2)" stroke="#006c54" stroke-width="2.5" fill="none">
+      <circle r="12"/>
+      <path d="M-5-16H5M0-16v4m8 3 4-4M0 0l5-6"/>
+      <circle r="1.3" fill="#006c54"/>
+    </g>
+    <text x="162" y="7" style="font-size:22px">记录时间（ns）</text>
+    <text class="time" x="332" y="7"><tspan class="green">A</tspan> 300</text>
+    <text class="time" x="486" y="7"><tspan class="blue">B</tspan> 100</text>
     <text class="time" x="649" y="7">S1 400</text>
     <text class="time" x="821" y="7">S2 500</text>
   </g>
