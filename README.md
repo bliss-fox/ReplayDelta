@@ -1,28 +1,47 @@
 # ReplayDelta
 
-**C++20 确定性事件回放与差分验证引擎 · Deterministic event replay & differential verification**
+**如果今晚让 AI 重写撮合器，明早我凭什么决定要不要换掉旧版？**<br>
+*If AI rewrote my matching engine overnight, what evidence would I want before switching to it in the morning?*
 
-ReplayDelta 面向订单撮合、物理仿真等有状态系统。给定一份事件轨迹、基准构建和候选构建，目标是交付一份可审阅的行为差异报告，以及一个能独立重现故障的回归用例。
+我希望一个人即使面对早已超出自己直觉的复杂系统，依然有能力质疑它、拆解它，并有依据地改变它。ReplayDelta 的目标是成为一套 **C++20 可复现行为实验与差分验证引擎**。从四笔订单开始，把一次分歧变成别人能重跑的实验，也给下一种设计留下试错的余地。
 
-ReplayDelta targets stateful systems such as matching engines and physics simulators. Given an event trace and two builds, it aims to produce a reviewable account of how their behavior diverges and a standalone regression case that reproduces the failure.
+I want people to feel free to question, take apart and change systems that have grown beyond what one person can hold in mind. I’m designing **a C++20 engine for reproducible experiments and differential verification of stateful systems**. The starting point is four orders. The goal is an experiment someone else can rerun, challenge and adapt to a new idea.
 
-[设计契约 / Design](docs/design.md) · [工程取舍 / Engineering notes](docs/engineering-notes.md) · [40 个开源项目 / Systems survey](docs/research.md) · [运行实验 / Run the probes](#run)
+> **最终，我希望自己能够创造出那些让别人也成为创造者的工具。**<br>
+> **Ultimately, I want to make tools that help other people become creators too.**<br>
+> [三个项目的共同愿景 / Our shared vision](docs/PROJECT_VISION.md#shared-vision)
+
+**现在可以试什么？**　[四组独立实验](#run)可以复跑。下一步想交付一份能区分输入重排和规则违规的报告。统一引擎、快照恢复、自动缩减和跨项目接入仍在设计中。
+
+**What can I try today?**　[Four standalone experiments](#run) are reproducible. The next goal is a report that distinguishes reordered inputs from a rule violation. The integrated engine, checkpoint recovery, automated reduction and project adapters are still in design.
+
+[项目愿景 / Vision](docs/PROJECT_VISION.md) · [设计契约 / Design](docs/design.md) · [工程取舍 / Engineering notes](docs/engineering-notes.md) · [40 个开源项目 / Systems survey](docs/research.md)
 
 ## 产品蓝图 · Product blueprint
 
-**从版本差异追到具体事件。** 开发者选定案例和两份构建，在同一时间线上查看实际输入、有序输出和状态变化。选中首个不一致的字段，就能看到两侧取值、前后事件、规则版本及原始记录。报告保留观测盲区，区分输入变化、实现分歧和双方共同违反的规则。
+### 复现过去 · What happened?
 
-**Trace a regression to an event.** Select a case and two builds. Inspect consumed inputs, ordered outputs, and state transitions on one timeline. Open the first differing field to see both values, nearby events, the governing rule, and the source records. The report identifies gaps in observation, changed inputs, behavioral differences, and violations shared by both builds.
+同一份文件，同一个撮合器。把[按文件顺序读改为按记录时间读](experiments/cross-check/result.txt)，第一笔成交的买方就从 A 变成了 B。两次回放结束时，订单簿都空了。第 3 条输入才触发成交，第 1 条输入就已经不同。**最早看见分歧的地方，可能离真正的原因还很远。**
 
-**把一次故障留在测试里。** 工程师指定必须保留的故障条件。引擎沿事件依赖缩短轨迹，输出可重跑的案例、机器可读的比较结果和评审摘要。修复后依次复验缩减案例、原始轨迹和相邻正常案例。
+Same file, same matching engine. [Switching from file order to timestamp order](experiments/cross-check/result.txt) changes the first buyer from A to B. Both books end empty. The first trade occurs at event three, but the inputs already differ at event one. **The first visible difference may be a long way from the cause.**
 
-**Turn a failure into a regression test.** Define the failure that must survive reduction. The engine respects event dependencies as it shortens the trace, then exports a runnable case, a machine-readable result, and a review summary. Verify a fix against the reduced case, the original trace, and neighboring cases that should still pass.
+### 检验判断 · Which rule did we break?
+
+第一份报告要让另一位工程师从差异字段回到原始记录，分清输入重排、顺位违规与证据不足。往后还要独立核算每笔订单的数量。即使两版都把已撤的 6 手算进活跃余量，也应能指出这笔重复计算。
+
+The first report should let another engineer trace a differing field to the raw records and distinguish reordered inputs, a priority violation and missing evidence. Later, an independent check should catch six cancelled lots counted again as active, even if both builds make that mistake.
+
+### 探索另一种设计 · What if we meant to change the behavior?
+
+[手算推演](docs/design.md#exploration)里，同价买单 A、B 依次挂入 6 手和 2 手，再卖两次，每次 4 手。按业务序号优先，B 得等到第二次。若按在簿余量分配，B 第一次就能拿到 1 手。两种规则下最终都是 A 成交 6 手、B 成交 2 手。未来希望让人固定外部订单，只换分配规则，检验预测，保留能区分两种设计的短案例。
+
+In this [pencil-and-paper example](docs/design.md#exploration), A bids for six lots and B for two at the same price. Two sell orders of four lots each follow. Under FIFO, B waits for the second sale. Under proportional allocation, B gets one lot on the first. Both rules end with six lots for A and two for B. A future experiment would hold the orders fixed, change just the allocation rule and keep a short case that distinguishes the two designs.
 
 ## 核心架构 · Target architecture
 
 ```mermaid
 flowchart LR
-    F["冻结案例<br/>Case manifest"] --> A["基准进程<br/>Baseline"]
+    F["问题与控制条件<br/>Experiment plan"] --> A["基准进程<br/>Baseline"]
     F --> B["候选进程<br/>Candidate"]
     A --> D["逐事件对齐<br/>Trace alignment"]
     B --> D
@@ -30,16 +49,20 @@ flowchart LR
     B --> I
     D --> R["差异报告<br/>Report"]
     I --> R
-    R --> T["反例缩减<br/>Reducer"]
+    R --> T["保留关键行为<br/>Trace reduction"]
     T -.-> F
 ```
 
 | 阶段 / Stage | 核心机制 | Engineering contract |
 | --- | --- | --- |
-| 01 · 执行 / Execution | 冻结初态、业务顺序、时钟、种子、配置和规则。两个进程分别记录实际构建与消费序列。先验证每个构建自身能重复。 | Pin the initial state, ordering policy, clock, seed, configuration, and rules. Each process records its build and consumed events. Establish repeatability within each build first. |
+| 01 · 执行 / Execution | 指定实验变量，冻结其余条件，包括初态、业务顺序、时钟、种子、配置和规则。两个进程分别记录实际构建与消费序列。先验证每个构建自身能重复。 | Declare what may change. Pin all other conditions, including initial state, ordering, clock, seed, configuration and rules. Each process records its build and consumed events. Establish repeatability within each build first. |
 | 02 · 对齐 / Alignment | 按输入位置及其内部输出序号对齐。每条命令写结束标记，区分零输出和记录中断。状态注明采样点与可见字段。 | Pair outputs by input position and output ordinal. An end marker distinguishes an empty result from a truncated trace. State samples declare when and what they observe. |
 | 03 · 判定 / Verdict | 输入重排时暂停版本归因。可比时报告首个可观测差异，另行逐侧检查业务不变量。 | Suspend attribution when inputs differ. For comparable runs, report the first observable divergence. Evaluate domain invariants independently on each side. |
-| 04 · 缩减 / Reduction | 固定故障条件，保留创建、撤销、快照与恢复之间的依赖。每次删减都重跑，验证同一故障仍在。 | Preserve dependencies between creation, cancellation, checkpointing, and recovery. Rerun every reduction against the original failure predicate. |
+| 04 · 缩减 / Reduction | 指定要保留的故障或设计差别。维护创建、撤销、快照与恢复之间的依赖，每次删减都重跑。 | Preserve dependencies between creation, cancellation, checkpointing, and recovery. Rerun each reduction to check that the original failure or intended difference survives. |
+
+**从报告到实验。** 导出可重跑的案例、结构化结果、评审摘要与原始记录定位。修复后重跑短案例、原题和相邻正常案例。
+
+**From a report to an experiment.** Export a runnable case, machine-readable findings, a review summary and pointers to the original records. Check a fix against the reduced case, the full trace and nearby cases that should still pass.
 
 **长轨迹定位。** 先比较连续事件块的摘要，再展开首个不一致的块核对原文。两个状态可能先分歧后汇合，单个时刻的状态哈希不具备二分查找需要的单调性。
 
@@ -66,14 +89,14 @@ $$
 
 ### 复用与扩展 · Dependencies and adapters
 
-- **自研核心 / Core**　C++20 内核负责执行隔离、顺序契约、比较、恢复校验与反例缩减。领域适配器定义可观测字段和判据。<br>
+- **自研核心 / Core**　C++20 内核负责执行隔离、顺序契约、比较、恢复校验与案例缩减。领域适配器定义可观测字段和判据。<br>
   The core owns isolation, ordering, comparison, recovery checks, and reduction. Adapters define observables and correctness rules.
 - **组件复用 / Reuse**　MCAP 交换轨迹，SQLite 保存提交记录，Liquibook 对照共同支持的撮合规则。SPSCQueue 仅适用于单生产者、单消费者通道。<br>
   MCAP carries traces, SQLite journals commits, and Liquibook provides a cross-check for shared matching rules. SPSCQueue is reserved for single-producer, single-consumer paths.
 - **跨项目接口 / Integration**　[Genesis](https://github.com/bliss-fox/Genesis) 先接只读轨迹，保留仿真单位、时间对齐与容差。完整重跑和快照续跑分别验证。[TraceDesk](https://github.com/bliss-fox/TraceDesk) 接收案例、双侧构建、策略和证据，组织修复复验。<br>
   Genesis starts with read-only traces and owns units, time alignment, and tolerances. Full replay and checkpoint recovery require separate qualification. TraceDesk links the case, builds, policy, and evidence to a review round.
 
-联合设计推演 / Integration study · [多速率控制时序回归](https://github.com/bliss-fox/bliss-fox/blob/main/notes/control-timing.md) · [Control timing in multirate simulation](https://github.com/bliss-fox/bliss-fox/blob/main/notes/control-timing.en.md)
+联合设计推演 / Integration studies · [支点与负载 / Pivot and load](docs/design.md#integration) · [多速率控制时序回归](https://github.com/bliss-fox/bliss-fox/blob/main/notes/control-timing.md) · [Control timing in multirate simulation](https://github.com/bliss-fox/bliss-fox/blob/main/notes/control-timing.en.md)
 
 <a id="run"></a>
 

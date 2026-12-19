@@ -1,6 +1,8 @@
 # ReplayDelta 当前交接｜四组探针已复现，统一回放引擎处于设计阶段
 
-2026-12-18 · [接手约定](../AGENTS.md) · [愿景](PROJECT_VISION.md) · [设计契约](design.md) · [长期记忆](PROJECT_MEMORY.md) · [换机](PROJECT_MEMORY.md#move)
+2026-12-19 · [接手约定](../AGENTS.md) · [愿景](PROJECT_VISION.md) · [设计契约](design.md) · [长期记忆](PROJECT_MEMORY.md) · [换机](PROJECT_MEMORY.md#move)
+
+**本次交接仅更新文档。** 以 `ca8d5f6` 为基线，把[探索另一种设计](design.md#exploration)纳入长期蓝图。比例分配是手算示例，[支点与负载](design.md#integration)是未来联合实验。未改实验目录，沿用 2026-12-18 的复现依据，本轮未重新执行探针。下一项仍是下方的四笔订单报告。
 
 **当前能做的事**　在 Windows x64 上独立重跑三组 C++20 探针和一组 Python 实验，核对输入次序、撤单后行为与重试语义。[实验入口](../experiments/README.md)给出依赖、构建与运行命令。联合实验使用同一个撮合实现，仅改变读取顺序。
 
@@ -8,7 +10,7 @@
 
 ## 受测版本与复现依据
 
-实验目录最后一次变更为 [`9a917c8`](https://github.com/bliss-fox/ReplayDelta/commit/9a917c889697dcc7edbb81d397f71c61f26fb058)。本轮取 [`d50fee6`](https://github.com/bliss-fox/ReplayDelta/commit/d50fee62fae2b3d66abc500325ab84f41ddbfd96) 的 Git 对象在独立目录离线重建，`experiments` 树为 `b8bb0c7bd52ce7178407a791972c55c4c3d77548`。[`d48c6d4`](https://github.com/bliss-fox/ReplayDelta/commit/d48c6d43afbaff5be0300173326c86954253b8b0) 更新了双语蓝图。接手时先查后续变化。
+实验目录最后一次变更为 [`9a917c8`](https://github.com/bliss-fox/ReplayDelta/commit/9a917c889697dcc7edbb81d397f71c61f26fb058)。2026-12-18 取 [`d50fee6`](https://github.com/bliss-fox/ReplayDelta/commit/d50fee62fae2b3d66abc500325ab84f41ddbfd96) 的 Git 对象在独立目录离线重建，`experiments` 树为 `b8bb0c7bd52ce7178407a791972c55c4c3d77548`。[`d48c6d4`](https://github.com/bliss-fox/ReplayDelta/commit/d48c6d43afbaff5be0300173326c86954253b8b0) 记录了此前的双语蓝图。接手时先查后续变化。
 
 ```powershell
 git log --oneline d48c6d4..HEAD
@@ -27,9 +29,9 @@ git status -sb
 | SQLite 单写者 | 提交前退出与提交后回执前退出各 5 次，10 次均通过。B 重试返回原结果 17，最终值 21，异载荷被拒绝。 | [输出](../experiments/sqlite-check/result.txt) · [源码](../experiments/sqlite-check/check_sqlite.py) |
 
 <details>
-<summary>本轮离线复现的来源与摘要</summary>
+<summary>2026-12-18 离线复现的来源与摘要</summary>
 
-复核者从受测提交单独取出源码和原始对照文件。三个 C++ 探针分别全新构建，从各自构建目录运行并捕获标准输出。SQLite 脚本在隔离副本生成结果。随后逐一与 Git 中的对照文件比较。下列 SHA-256 对应本轮输出原始字节，保留 Windows CRLF。
+复核者从受测提交单独取出源码和原始对照文件。三个 C++ 探针分别全新构建，从各自构建目录运行并捕获标准输出。SQLite 脚本在隔离副本生成结果。随后逐一与 Git 中的对照文件比较。下列 SHA-256 对应该次输出原始字节，保留 Windows CRLF。
 
 | 输出 | 字节数 | SHA-256 |
 | --- | ---: | --- |
@@ -38,11 +40,11 @@ git status -sb
 | liquibook-check | 367 | `9f9191adecdda356ed0b8614238fea2fdcf5323ca5f44f6298287859234ef119` |
 | sqlite-check | 1548 | `47ec202dcfe411307472975ca288b9325d8c4765435c557b77cfb62435b0f1c3` |
 
-“可追溯原件”一栏指向仓库原有对照样本。本轮只提交复核摘要，未重复上传本地构建或原始日志。其他机器可按入口重新生成记录，单凭摘要无法复核当时的执行环境。
+“可追溯原件”一栏指向仓库原有对照样本。当时只提交复核摘要，未重复上传本地构建或原始日志。其他机器可按入口重新生成记录，单凭摘要无法复核当时的执行环境。
 
 </details>
 
-合成样本采用未压缩归档。Liquibook 编译提示 C4834，相关默认回调分支未覆盖。临时构建目录产生 MSB8029 增量构建提示，本轮使用全新构建。SQLite 只验证指定进程退出点，未覆盖断电、并发写入、外部投递或真实订单簿恢复。本轮复现不能代替未来引擎的验收。
+合成样本采用未压缩归档。Liquibook 编译提示 C4834，相关默认回调分支未覆盖。临时构建目录产生 MSB8029 增量构建提示，当时使用全新构建。SQLite 只验证指定进程退出点，未覆盖断电、并发写入、外部投递或真实订单簿恢复。该次复现不能代替未来引擎的验收。
 
 ## 下一项建议与停点
 
