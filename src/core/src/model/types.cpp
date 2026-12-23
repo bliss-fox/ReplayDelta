@@ -189,6 +189,7 @@ std::string_view to_string(InvariantViolationKind v) {
     case InvariantViolationKind::PriceRuleViolation: return "PriceRuleViolation";
     case InvariantViolationKind::CancelCompletenessViolation: return "CancelCompletenessViolation";
     case InvariantViolationKind::UnexpectedBookState: return "UnexpectedBookState";
+    case InvariantViolationKind::ProRataFormulaViolation: return "ProRataFormulaViolation";
   }
   return "Unknown";
 }
@@ -350,6 +351,7 @@ std::optional<InvariantViolationKind> parse_invariant_violation_kind(std::string
   if (s == "PriceRuleViolation") return InvariantViolationKind::PriceRuleViolation;
   if (s == "CancelCompletenessViolation") return InvariantViolationKind::CancelCompletenessViolation;
   if (s == "UnexpectedBookState") return InvariantViolationKind::UnexpectedBookState;
+  if (s == "ProRataFormulaViolation") return InvariantViolationKind::ProRataFormulaViolation;
   return std::nullopt;
 }
 
@@ -380,11 +382,23 @@ bool is_valid_engine_id(std::string_view engine_id) {
   return engine_id == "liquibook_v2" || engine_id == "reference_book";
 }
 
+bool is_valid_rule_version(std::string_view rule_version) {
+  return rule_version == "price_time_fifo_v1" || rule_version == "pro_rata_by_resting_v1";
+}
+
+bool is_valid_pro_rata_rounding_policy(std::string_view policy) {
+  return policy.empty() ||
+         policy == "floor_plus_fifo_remainder" ||
+         policy == "largest_remainder_fifo_tie";
+}
+
 bool is_valid_fault_profile(std::string_view fault_profile) {
   return fault_profile == "none" ||
          fault_profile == "trust-raw-open-qty-after-cancel" ||
          fault_profile == "swap-first-two-buyers" ||
-         fault_profile == "abort-before-endmarker-at-pos-3";
+         fault_profile == "abort-before-endmarker-at-pos-3" ||
+         fault_profile == "pro-rata-equal-split" ||
+         fault_profile == "corrupt-snapshot-swap-first-two-buyers";
 }
 
 bool is_valid_sha256_hex(std::string_view hex) {

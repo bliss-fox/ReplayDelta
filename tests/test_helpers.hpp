@@ -147,7 +147,8 @@ inline std::unique_ptr<replaydelta::core::IOrderBookAdapter> make_adapter(
     return std::make_unique<replaydelta::adapters::orderbook::LiquibookAdapter>(cfg.fault_profile);
   }
   if (cfg.engine_id == "reference_book") {
-    return std::make_unique<replaydelta::adapters::orderbook::ReferenceBookAdapter>(cfg.fault_profile);
+    return std::make_unique<replaydelta::adapters::orderbook::ReferenceBookAdapter>(
+        cfg.fault_profile, cfg.rule_version, cfg.pro_rata_rounding_policy);
   }
   throw std::runtime_error("Unsupported engine_id in test helper: " + cfg.engine_id);
 }

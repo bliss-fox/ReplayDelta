@@ -255,17 +255,24 @@ std::string build_recommendation(AttributionStatus status,
              "确认 actual_consumed_sequence 完全一致后再判断撮合逻辑差异。";
     case AttributionStatus::ComparableDivergence: {
       bool has_fifo = false;
+      bool has_pro_rata = false;
       for (const auto& v : candidate_violations) {
         if (v.kind == InvariantViolationKind::FifoPriorityViolation) {
           has_fifo = true;
-          break;
+        } else if (v.kind == InvariantViolationKind::ProRataFormulaViolation) {
+          has_pro_rata = true;
         }
       }
       for (const auto& v : baseline_violations) {
         if (v.kind == InvariantViolationKind::FifoPriorityViolation) {
           has_fifo = true;
-          break;
+        } else if (v.kind == InvariantViolationKind::ProRataFormulaViolation) {
+          has_pro_rata = true;
         }
+      }
+      if (has_pro_rata) {
+        return "独立比例分配验算检出 ProRataFormulaViolation：请按活跃余量占比公式与显式舍入策略核对每单分配量，"
+               "防止均分或错误舍入在满足提前成交预测与总量守恒时掩盖实现错误。";
       }
       if (has_fifo) {
         return "优先围绕 first_observable_diff 定位的输入槽位排查同价 FIFO 撮合队列排序逻辑"
@@ -274,9 +281,24 @@ std::string build_recommendation(AttributionStatus status,
       return "围绕 first_observable_diff 指向的输入槽位与字段差异展开最小缩减或单步调试，核对双方撮合实现。";
     }
     case AttributionStatus::BothBuildsViolatedInvariant:
-    case AttributionStatus::SingleBuildViolatedInvariant:
+    case AttributionStatus::SingleBuildViolatedInvariant: {
+      bool has_pro_rata = false;
+      for (const auto& v : candidate_violations) {
+        if (v.kind == InvariantViolationKind::ProRataFormulaViolation) {
+          has_pro_rata = true;
+        }
+      }
+      for (const auto& v : baseline_violations) {
+        if (v.kind == InvariantViolationKind::ProRataFormulaViolation) {
+          has_pro_rata = true;
+        }
+      }
+      if (has_pro_rata) {
+        return "独立比例分配验算检出 ProRataFormulaViolation：请核对按在簿余量占比分配公式及舍入策略。";
+      }
       return "按 OrderAccounting 逐笔核查违例订单的守恒方程 (q_accepted == q_filled + reported_active_qty + q_cancelled) "
              "与状态映射一致性 (reported_active_qty == independent_active_qty)，重点检查撤单后残留字段映射 (raw_open_qty)。";
+    }
     case AttributionStatus::ComparableMatch:
       return "双侧实际消费序列、可观测事件、独立不变量与采样状态在当前案例下完全一致；"
              "如需验证其他策略或边界反例，请显式声明变更变量后运行新案例。";
@@ -648,6 +670,20 @@ ReportModel VerdictEngine::Evaluate(const CaseManifest& manifest,
       model.unknown_intervals,
       model.baseline_violations,
       model.candidate_violations);
+
+  const bool rule_exploration =
+      (baseline.effective_config.rule_version != candidate.effective_config.rule_version) ||
+      (baseline.effective_config.rule_version == "pro_rata_by_resting_v1") ||
+      (candidate.effective_config.rule_version == "pro_rata_by_resting_v1") ||
+      (std::find(manifest.declared_varied_keys.begin(),
+                 manifest.declared_varied_keys.end(),
+                 "rule_version") != manifest.declared_varied_keys.end());
+  if (rule_exploration) {
+    model.exploration_boundary_note =
+        "外部反馈隔离与适用边界声明：固定外部订单序列的对照仅回答“相同委托在另一分配规则下的分配结果”，"
+        "不包含真实市场参与者看到首笔成交后改单/撤单的行为反馈，亦不得据此评价制度公平性；"
+        "研究参与者反馈需另建闭环行为模型并重新生成委托流。";
+  }
   return model;
 }
 

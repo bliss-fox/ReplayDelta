@@ -5,7 +5,9 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <numeric>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -160,6 +162,145 @@ bool pos_before_unknown_spans(uint64_t pos, const std::vector<UnknownSpan>& span
     }
   }
   return false;
+}
+
+std::string format_alloc_map(const std::map<std::string, int64_t>& alloc) {
+  std::ostringstream oss;
+  oss << "{";
+  bool first = true;
+  for (const auto& [oid, qty] : alloc) {
+    if (!first) {
+      oss << ", ";
+    }
+    first = false;
+    oss << oid << ":" << qty;
+  }
+  oss << "}";
+  return oss.str();
+}
+
+template <typename BookMap, typename CrossPred>
+std::optional<std::string> verify_pro_rata_command_allocation(
+    const ShadowOrder& taker,
+    const BookMap& opposing_book,
+    const std::vector<ShadowOrder>& shadow_orders,
+    const std::vector<TraceEvent>& cmd_events,
+    const std::string& rounding_policy,
+    CrossPred crosses_level) {
+  // Independent expected allocation over crossing price levels BEFORE mutating shadow book.
+  std::map<std::string, int64_t> expected_by_maker;
+  int64_t rem_taker = taker.independent_active_qty;
+
+  for (const auto& [lvl_price, idx_list] : opposing_book) {
+    if (rem_taker <= 0 || !crosses_level(taker.price_ticks, lvl_price)) {
+      break;
+    }
+    std::vector<const ShadowOrder*> active;
+    int64_t total_resting = 0;
+    for (size_t idx : idx_list) {
+      const ShadowOrder& o = shadow_orders[idx];
+      if (o.independent_active_qty > 0 && !o.has_completed_cancel) {
+        active.push_back(&o);
+        total_resting += o.independent_active_qty;
+      }
+    }
+    if (active.empty() || total_resting <= 0) {
+      continue;
+    }
+    std::stable_sort(active.begin(), active.end(), [](const ShadowOrder* a, const ShadowOrder* b) {
+      return a->input_pos < b->input_pos;
+    });
+
+    const int64_t level_take = std::min(rem_taker, total_resting);
+    std::vector<int64_t> shares(active.size(), 0);
+    if (level_take == total_resting) {
+      for (size_t i = 0; i < active.size(); ++i) {
+        shares[i] = active[i]->independent_active_qty;
+      }
+    } else {
+      const uint64_t u_total = static_cast<uint64_t>(total_resting);
+      const uint64_t u_take = static_cast<uint64_t>(level_take);
+      std::vector<uint64_t> rems(active.size(), 0);
+      int64_t sum_shares = 0;
+      bool any_rem = false;
+      for (size_t i = 0; i < active.size(); ++i) {
+        const uint64_t u_rest = static_cast<uint64_t>(active[i]->independent_active_qty);
+        const uint64_t num = u_take * u_rest;
+        shares[i] = std::min(static_cast<int64_t>(num / u_total), active[i]->independent_active_qty);
+        rems[i] = num % u_total;
+        sum_shares += shares[i];
+        if (rems[i] != 0) {
+          any_rem = true;
+        }
+      }
+      int64_t leftover = level_take - sum_shares;
+      if (leftover > 0 || any_rem) {
+        if (rounding_policy.empty()) {
+          return "ProRataFormulaMismatch: indivisible fill (level_take=" +
+                 std::to_string(level_take) + ", total_resting=" +
+                 std::to_string(total_resting) + ") without explicit pro_rata_rounding_policy";
+        }
+        if (rounding_policy == "floor_plus_fifo_remainder") {
+          while (leftover > 0) {
+            bool moved = false;
+            for (size_t i = 0; i < active.size() && leftover > 0; ++i) {
+              if (shares[i] < active[i]->independent_active_qty) {
+                ++shares[i];
+                --leftover;
+                moved = true;
+              }
+            }
+            if (!moved) break;
+          }
+        } else if (rounding_policy == "largest_remainder_fifo_tie") {
+          std::vector<size_t> order_idx(active.size());
+          std::iota(order_idx.begin(), order_idx.end(), size_t{0});
+          std::stable_sort(order_idx.begin(), order_idx.end(), [&](size_t a, size_t b) {
+            return rems[a] > rems[b];
+          });
+          while (leftover > 0) {
+            bool moved = false;
+            for (size_t i : order_idx) {
+              if (leftover == 0) break;
+              if (shares[i] < active[i]->independent_active_qty) {
+                ++shares[i];
+                --leftover;
+                moved = true;
+              }
+            }
+            if (!moved) break;
+          }
+        } else {
+          return "ProRataFormulaMismatch: unsupported pro_rata_rounding_policy '" +
+                 rounding_policy + "'";
+        }
+      }
+    }
+
+    for (size_t i = 0; i < active.size(); ++i) {
+      expected_by_maker[active[i]->order_id] += shares[i];
+    }
+    rem_taker -= level_take;
+  }
+
+  // Aggregate observed Trade callbacks for this Completed command; absent resting makers count as 0.
+  std::map<std::string, int64_t> actual_by_maker;
+  for (const auto& [oid, _] : expected_by_maker) {
+    actual_by_maker[oid] = 0;
+  }
+  for (const auto& ev : cmd_events) {
+    if (ev.event_kind == TraceEventKind::Trade) {
+      actual_by_maker[ev.counterparty_order_id] += ev.qty_lots;
+    }
+  }
+
+  if (actual_by_maker != expected_by_maker) {
+    return "ProRataFormulaMismatch for taker=" + taker.order_id +
+           ": expected=" + format_alloc_map(expected_by_maker) +
+           ", actual=" + format_alloc_map(actual_by_maker) +
+           " (policy=" + (rounding_policy.empty() ? "exact_only" : rounding_policy) + ")";
+  }
+  return std::nullopt;
 }
 
 } // namespace
@@ -320,6 +461,41 @@ InvariantEvaluationResult OrderBookInvariantsEvaluator::Evaluate(
       order.q_accepted = cmd.qty_lots;
       order.independent_active_qty = cmd.qty_lots;
 
+      const bool is_pro_rata = (record.effective_config.rule_version == "pro_rata_by_resting_v1");
+      if (is_pro_rata) {
+        std::optional<std::string> pro_rata_err;
+        if (order.side == OrderSide::Buy) {
+          pro_rata_err = verify_pro_rata_command_allocation(
+              order,
+              resting_asks,
+              shadow_orders,
+              cmd_events,
+              record.effective_config.pro_rata_rounding_policy,
+              [](int64_t taker_px, int64_t ask_px) { return taker_px >= ask_px; });
+        } else if (order.side == OrderSide::Sell) {
+          pro_rata_err = verify_pro_rata_command_allocation(
+              order,
+              resting_bids,
+              shadow_orders,
+              cmd_events,
+              record.effective_config.pro_rata_rounding_policy,
+              [](int64_t taker_px, int64_t bid_px) { return taker_px <= bid_px; });
+        }
+        if (pro_rata_err.has_value()) {
+          const RunSide viol_side =
+              !cmd_events.empty() ? cmd_events.front().run_side : default_run_side;
+          const std::string viol_loc =
+              !cmd_events.empty() ? event_locator(cmd_events.front(), cmd) : cmd.raw_locator;
+          add_violation(viol_side,
+                        InvariantViolationKind::ProRataFormulaViolation,
+                        pos,
+                        cmd.biz_seq,
+                        order.order_id,
+                        *pro_rata_err,
+                        viol_loc);
+        }
+      }
+
       for (const auto& ev : cmd_events) {
         if (ev.event_kind == TraceEventKind::BookDiagnostic) {
           continue;
@@ -427,7 +603,7 @@ InvariantEvaluationResult OrderBookInvariantsEvaluator::Evaluate(
                               std::to_string(*best_px) + " in favor of " +
                               std::to_string(maker.price_ticks),
                           event_locator(ev, cmd));
-          } else {
+          } else if (!is_pro_rata) {
             const ShadowOrder* expected_earliest =
                 earliest_active_at_price(resting_bids, maker.price_ticks, shadow_orders);
             if (expected_earliest != nullptr && expected_earliest->input_pos < maker.input_pos) {
@@ -459,7 +635,7 @@ InvariantEvaluationResult OrderBookInvariantsEvaluator::Evaluate(
                               std::to_string(*best_px) + " in favor of " +
                               std::to_string(maker.price_ticks),
                           event_locator(ev, cmd));
-          } else {
+          } else if (!is_pro_rata) {
             const ShadowOrder* expected_earliest =
                 earliest_active_at_price(resting_asks, maker.price_ticks, shadow_orders);
             if (expected_earliest != nullptr && expected_earliest->input_pos < maker.input_pos) {

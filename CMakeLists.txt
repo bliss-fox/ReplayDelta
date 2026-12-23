@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ReplayDelta VERSION 0.1.0 LANGUAGES CXX)
+project(ReplayDelta VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -14,6 +14,8 @@ set(_replaydelta_required_deps
   "${REPLAYDELTA_DEPS_DIR}/nlohmann_json/include/nlohmann/json.hpp"
   "${REPLAYDELTA_DEPS_DIR}/catch2/catch_amalgamated.hpp"
   "${REPLAYDELTA_DEPS_DIR}/catch2/catch_amalgamated.cpp"
+  "${REPLAYDELTA_DEPS_DIR}/sqlite3/sqlite3.h"
+  "${REPLAYDELTA_DEPS_DIR}/sqlite3/sqlite3.c"
 )
 foreach(_dep_path IN LISTS _replaydelta_required_deps)
   if(NOT EXISTS "${_dep_path}")
@@ -74,6 +76,22 @@ else()
   target_compile_options(Catch2WithMain PRIVATE -w)
 endif()
 
+add_library(sqlite3_amalgamation STATIC
+  "${REPLAYDELTA_DEPS_DIR}/sqlite3/sqlite3.c"
+)
+target_include_directories(sqlite3_amalgamation SYSTEM PUBLIC
+  "${REPLAYDELTA_DEPS_DIR}/sqlite3"
+)
+target_compile_definitions(sqlite3_amalgamation PRIVATE
+  SQLITE_THREADSAFE=1
+  SQLITE_DEFAULT_WAL_SYNCHRONOUS=2
+)
+if(MSVC)
+  target_compile_options(sqlite3_amalgamation PRIVATE /w /utf-8)
+else()
+  target_compile_options(sqlite3_amalgamation PRIVATE -w)
+endif()
+
 function(replaydelta_apply_strict_flags target)
   target_compile_features(${target} PRIVATE cxx_std_20)
   if(MSVC)
@@ -106,6 +124,8 @@ add_library(replaydelta_core STATIC
   src/core/src/pipeline/verdict_engine.cpp
   src/core/src/report/report_json_serializer.cpp
   src/core/src/report/report_markdown_renderer.cpp
+  src/core/src/analysis/chunk_digest.cpp
+  src/core/src/analysis/case_reducer.cpp
 )
 target_include_directories(replaydelta_core PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src/core/include"
@@ -159,8 +179,26 @@ if(MSVC)
 endif()
 replaydelta_apply_strict_flags(replaydelta_orderbook)
 
+add_library(replaydelta_recovery STATIC
+  src/recovery/src/journal_store.cpp
+  src/recovery/src/recovery_coordinator.cpp
+)
+target_include_directories(replaydelta_recovery PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/recovery/include"
+)
+target_link_libraries(replaydelta_recovery
+  PUBLIC
+    replaydelta_core
+    replaydelta_orderbook
+    replaydelta_mcap_io
+  PRIVATE
+    sqlite3_amalgamation
+)
+replaydelta_apply_strict_flags(replaydelta_recovery)
+
 add_executable(replaydelta_cli
   src/cli/process_runner.cpp
+  src/cli/phase2_commands.cpp
   src/cli/main.cpp
 )
 set_target_properties(replaydelta_cli PROPERTIES OUTPUT_NAME "replaydelta")
@@ -168,6 +206,7 @@ target_link_libraries(replaydelta_cli PRIVATE
   replaydelta_core
   replaydelta_mcap_io
   replaydelta_orderbook
+  replaydelta_recovery
 )
 replaydelta_apply_strict_flags(replaydelta_cli)
 
@@ -177,6 +216,9 @@ add_executable(replaydelta_tests
   tests/test_invariants_accounting.cpp
   tests/test_three_baseline_cases.cpp
   tests/test_counterexamples_regression.cpp
+  tests/test_phase2a_sqlite_recovery.cpp
+  tests/test_phase2b_chunk_and_reduce.cpp
+  tests/test_phase2c_pro_rata.cpp
 )
 target_include_directories(replaydelta_tests PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/tests"
@@ -185,6 +227,7 @@ target_link_libraries(replaydelta_tests PRIVATE
   replaydelta_core
   replaydelta_mcap_io
   replaydelta_orderbook
+  replaydelta_recovery
   Catch2WithMain
 )
 target_compile_definitions(replaydelta_tests PRIVATE
@@ -200,4 +243,7 @@ add_test(NAME replaydelta.alignment COMMAND replaydelta_tests "[alignment]")
 add_test(NAME replaydelta.invariants COMMAND replaydelta_tests "[invariants]")
 add_test(NAME replaydelta.baseline COMMAND replaydelta_tests "[baseline]")
 add_test(NAME replaydelta.counterexamples COMMAND replaydelta_tests "[counterexamples]")
+add_test(NAME replaydelta.phase2a COMMAND replaydelta_tests "[phase2a]")
+add_test(NAME replaydelta.phase2b COMMAND replaydelta_tests "[phase2b]")
+add_test(NAME replaydelta.phase2c COMMAND replaydelta_tests "[phase2c]")
 add_test(NAME replaydelta.all COMMAND replaydelta_tests)

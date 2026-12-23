@@ -144,7 +144,8 @@ enum class InvariantViolationKind {
   ConservationViolation,
   PriceRuleViolation,
   CancelCompletenessViolation,
-  UnexpectedBookState
+  UnexpectedBookState,
+  ProRataFormulaViolation
 };
 
 enum class SlotStatus {
@@ -201,6 +202,8 @@ std::optional<SlotStatus> parse_slot_status(std::string_view s);
 
 int attribution_exit_code(AttributionStatus status);
 bool is_valid_engine_id(std::string_view engine_id);
+bool is_valid_rule_version(std::string_view rule_version);
+bool is_valid_pro_rata_rounding_policy(std::string_view policy);
 bool is_valid_fault_profile(std::string_view fault_profile);
 bool is_valid_sha256_hex(std::string_view hex);
 
@@ -212,6 +215,7 @@ struct SideConfig {
   uint64_t rng_seed{0};
   std::string fault_profile{"none"};
   bool sample_full_queue{true};
+  std::string pro_rata_rounding_policy;
 
   bool operator==(const SideConfig&) const = default;
 };
@@ -486,6 +490,7 @@ struct ReportModel {
   std::vector<InvariantViolation> candidate_violations;
   std::vector<AlignedSlot> aligned_slots;
   std::string recommended_next_experiment;
+  std::string exploration_boundary_note;
   std::vector<RepeatabilityConflict> repeatability_conflicts;
 };
 

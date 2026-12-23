@@ -1,3 +1,4 @@
+#include "phase2_commands.hpp"
 #include "process_runner.hpp"
 
 #include "replaydelta/adapters/orderbook/liquibook_adapter.hpp"
@@ -77,7 +78,10 @@ void print_top_usage(std::ostream& os) {
      << "                      [--candidate-repeat <Passed|Failed|NotChecked>]\n"
      << "                      [--baseline-repeat-pair <r1.jsonl> <r2.jsonl>]\n"
      << "                      [--candidate-repeat-pair <r1.jsonl> <r2.jsonl>]\n"
-     << "  replaydelta pipeline --case <case.json> --out-dir <report_dir> [--repeat-runs <N>=2]\n";
+     << "  replaydelta pipeline --case <case.json> --out-dir <report_dir> [--repeat-runs <N>=2]\n"
+     << "  replaydelta recovery-demo --out-dir <dir>\n"
+     << "  replaydelta chunk-diff --baseline <a.jsonl> --candidate <b.jsonl> [--chunk-size <N>=256] --out-dir <dir>\n"
+     << "  replaydelta reduce --case <case.json> [--preserve-convergence] [--max-reruns <N>=200] --out-dir <dir>\n";
 }
 
 bool parse_strict_int(std::string_view s, int& out) {
@@ -124,7 +128,7 @@ std::unique_ptr<IOrderBookAdapter> create_adapter(const SideConfig& config, std:
   }
   if (config.engine_id == "reference_book") {
     return std::make_unique<replaydelta::adapters::orderbook::ReferenceBookAdapter>(
-        config.fault_profile);
+        config.fault_profile, config.rule_version, config.pro_rata_rounding_policy);
   }
   error = "Unsupported engine_id: " + config.engine_id;
   return nullptr;
@@ -990,6 +994,18 @@ int main() {
   }
   if (subcmd == "pipeline") {
     return handle_pipeline(args);
+  }
+  if (subcmd == "recovery-worker") {
+    return handle_recovery_worker(args);
+  }
+  if (subcmd == "recovery-demo") {
+    return handle_recovery_demo(args);
+  }
+  if (subcmd == "chunk-diff") {
+    return handle_chunk_diff(args);
+  }
+  if (subcmd == "reduce") {
+    return handle_reduce(args);
   }
 
   std::cerr << "Unknown subcommand: " << subcmd << "\n";

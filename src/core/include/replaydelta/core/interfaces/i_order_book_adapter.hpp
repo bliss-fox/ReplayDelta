@@ -12,6 +12,8 @@ struct OrderBookStepResult {
   CommandEndStatus end_status{CommandEndStatus::Completed};
   std::vector<TraceEvent> events;
   std::string diagnostic;
+
+  bool operator==(const OrderBookStepResult&) const = default;
 };
 
 class IOrderBookAdapter {

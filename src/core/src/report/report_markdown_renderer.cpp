@@ -114,6 +114,10 @@ std::string ReportMarkdownRenderer::Render(const ReportModel& model) {
 
   oss << "# ReplayDelta 差分验证报告 (`" << model.case_id << "`)\n\n";
 
+  if (!model.exploration_boundary_note.empty()) {
+    oss << "> **适用边界声明**：" << model.exploration_boundary_note << "\n\n";
+  }
+
   // Section 1
   oss << "## 1. 结论摘要与可比性门控\n\n";
   oss << "| 项目 | 裁决结果 |\n";
@@ -145,6 +149,18 @@ std::string ReportMarkdownRenderer::Render(const ReportModel& model) {
       << "` | `" << model.candidate_meta.effective_config.engine_id << "` |\n";
   oss << "| `rule_version` | `" << model.baseline_meta.effective_config.rule_version
       << "` | `" << model.candidate_meta.effective_config.rule_version << "` |\n";
+  if (!model.baseline_meta.effective_config.pro_rata_rounding_policy.empty() ||
+      !model.candidate_meta.effective_config.pro_rata_rounding_policy.empty()) {
+    oss << "| `pro_rata_rounding_policy` | `"
+        << (model.baseline_meta.effective_config.pro_rata_rounding_policy.empty()
+                ? "exact_only"
+                : model.baseline_meta.effective_config.pro_rata_rounding_policy)
+        << "` | `"
+        << (model.candidate_meta.effective_config.pro_rata_rounding_policy.empty()
+                ? "exact_only"
+                : model.candidate_meta.effective_config.pro_rata_rounding_policy)
+        << "` |\n";
+  }
   oss << "| `read_order` | `" << to_string(model.baseline_meta.effective_config.read_order)
       << "` | `" << to_string(model.candidate_meta.effective_config.read_order) << "` |\n";
   oss << "| `clock_mode` | `" << to_string(model.baseline_meta.effective_config.clock_mode)

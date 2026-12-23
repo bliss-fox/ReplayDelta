@@ -24,6 +24,12 @@
       "version": "v3.16.1",
       "commit": "08092139210881f01a34e60c5f2fd6afa0ea4024",
       "license": "BSL-1.0"
+    },
+    "sqlite3": {
+      "name": "sqlite/sqlite-amalgamation",
+      "version": "3.50.4",
+      "commit": "sqlite-amalgamation-3500400",
+      "license": "Public Domain"
     }
   },
   "files": [
@@ -272,6 +278,22 @@
       "file": "catch2/LICENSE.txt",
       "url": "https://raw.githubusercontent.com/catchorg/Catch2/08092139210881f01a34e60c5f2fd6afa0ea4024/LICENSE.txt",
       "sha256": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566"
+    },
+    {
+      "package": "sqlite3",
+      "file": "sqlite3/sqlite3.c",
+      "archive_url": "https://www.sqlite.org/2025/sqlite-amalgamation-3500400.zip",
+      "archive_sha256": "1d3049dd0f830a025a53105fc79fd2ab9431aea99e137809d064d8ee8356b032",
+      "archive_member": "sqlite-amalgamation-3500400/sqlite3.c",
+      "sha256": "e3f5d6901e7492af4a1fc8c4d745cae84c264942524c3fbfc02b82a5ca8818c8"
+    },
+    {
+      "package": "sqlite3",
+      "file": "sqlite3/sqlite3.h",
+      "archive_url": "https://www.sqlite.org/2025/sqlite-amalgamation-3500400.zip",
+      "archive_sha256": "1d3049dd0f830a025a53105fc79fd2ab9431aea99e137809d064d8ee8356b032",
+      "archive_member": "sqlite-amalgamation-3500400/sqlite3.h",
+      "sha256": "abd1514e0351f79393d1be882830afdb40a8099e8257f311f0bfdf8486f11bea"
     }
   ]
 }

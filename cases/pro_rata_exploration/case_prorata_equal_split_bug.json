@@ -1,0 +1,38 @@
+{
+  "schema_version": "rd.case.v1",
+  "case_id": "pro_rata_equal_split_bug",
+  "description": "Phase 2C counterexample: Candidate implements equal split (2,2) instead of pro-rata (3,1) on S1. B still fills early and cumulative (6,2) still conserves, but independent Pro-Rata rule verification MUST intercept ProRataFormulaViolation.",
+  "initial_state_kind": "EmptyBook",
+  "input_archive_path": "pro_rata_4.mcap",
+  "input_sha256": "fc21212aed2176ec6a9025f81e66609913eade3ee3c4eaabc084fbf687282da8",
+  "input_channel": "rd/orders",
+  "input_codec": "rd_order_mcap_v1",
+  "baseline_spec": {
+    "engine_id": "reference_book",
+    "rule_version": "price_time_fifo_v1",
+    "read_order": "BizSeqOrder",
+    "clock_mode": "RecordedLogNs",
+    "rng_seed": 0,
+    "fault_profile": "none",
+    "sample_full_queue": true
+  },
+  "candidate_spec": {
+    "engine_id": "reference_book",
+    "rule_version": "pro_rata_by_resting_v1",
+    "read_order": "BizSeqOrder",
+    "clock_mode": "RecordedLogNs",
+    "rng_seed": 0,
+    "fault_profile": "pro-rata-equal-split",
+    "sample_full_queue": true
+  },
+  "declared_varied_keys": [
+    "rule_version",
+    "fault_profile"
+  ],
+  "expected_invariants": [
+    "rule_specific_allocation",
+    "conservation",
+    "price_rule",
+    "cancel_completeness"
+  ]
+}

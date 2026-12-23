@@ -185,7 +185,7 @@ bool from_json(const nlohmann::json& j, BuildMetadata& out, std::string& error) 
 }
 
 nlohmann::json to_json(const SideConfig& v) {
-  return nlohmann::json{
+  nlohmann::json j{
       {"engine_id", v.engine_id},
       {"rule_version", v.rule_version},
       {"read_order", std::string(to_string(v.read_order))},
@@ -193,6 +193,10 @@ nlohmann::json to_json(const SideConfig& v) {
       {"rng_seed", v.rng_seed},
       {"fault_profile", v.fault_profile},
       {"sample_full_queue", v.sample_full_queue}};
+  if (!v.pro_rata_rounding_policy.empty()) {
+    j["pro_rata_rounding_policy"] = v.pro_rata_rounding_policy;
+  }
+  return j;
 }
 
 bool from_json(const nlohmann::json& j, SideConfig& out, std::string& error) {
@@ -207,7 +211,8 @@ bool from_json(const nlohmann::json& j, SideConfig& out, std::string& error) {
       !optional_string(j, "clock_mode", "RecordedLogNs", clock_mode_str, error) ||
       !optional_uint64(j, "rng_seed", 0, out.rng_seed, error) ||
       !optional_string(j, "fault_profile", "none", out.fault_profile, error) ||
-      !optional_bool(j, "sample_full_queue", true, out.sample_full_queue, error)) {
+      !optional_bool(j, "sample_full_queue", true, out.sample_full_queue, error) ||
+      !optional_string(j, "pro_rata_rounding_policy", "", out.pro_rata_rounding_policy, error)) {
     return false;
   }
   const auto ro = parse_read_order(read_order_str);
@@ -221,7 +226,19 @@ bool from_json(const nlohmann::json& j, SideConfig& out, std::string& error) {
     return false;
   }
   if (!is_valid_engine_id(out.engine_id)) {
-    error = "Unsupported engine_id in Phase 1: " + out.engine_id;
+    error = "Unsupported engine_id: " + out.engine_id;
+    return false;
+  }
+  if (!is_valid_rule_version(out.rule_version)) {
+    error = "Unsupported rule_version: " + out.rule_version;
+    return false;
+  }
+  if (!is_valid_pro_rata_rounding_policy(out.pro_rata_rounding_policy)) {
+    error = "Unsupported pro_rata_rounding_policy: " + out.pro_rata_rounding_policy;
+    return false;
+  }
+  if (out.rule_version == "pro_rata_by_resting_v1" && out.engine_id == "liquibook_v2") {
+    error = "pro_rata_by_resting_v1 is not supported by liquibook_v2 (use reference_book)";
     return false;
   }
   if (!is_valid_fault_profile(out.fault_profile)) {
@@ -829,7 +846,8 @@ nlohmann::json to_json(const ReportModel& v) {
         {"comparability_verdict", std::string(to_string(v.comparability_verdict))},
         {"attribution_status", std::string(to_string(v.attribution_status))},
         {"exit_code", v.exit_code},
-        {"recommended_next_experiment", v.recommended_next_experiment}}},
+        {"recommended_next_experiment", v.recommended_next_experiment},
+        {"exploration_boundary_note", v.exploration_boundary_note}}},
       {"first_input_diff", v.first_input_diff.has_value() ? to_json(*v.first_input_diff) : nlohmann::json(nullptr)},
       {"first_observable_diff", v.first_observable_diff.has_value() ? to_json(*v.first_observable_diff) : nlohmann::json(nullptr)},
       {"unknown_intervals", std::move(unknown_arr)},

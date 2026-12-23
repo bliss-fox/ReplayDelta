@@ -1,19 +1,23 @@
 """Prepare and SHA-256 verify locked C++ dependencies. Python standard library only."""
 import argparse
 import hashlib
+import io
 import json
 import sys
+import time
 import urllib.request
+import zipfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUT_DIR = REPO_ROOT / "third_party" / "deps"
 DEFAULT_LOCK_FILE = REPO_ROOT / "third_party" / "lock.json"
 
-ALLOWED_PACKAGES = {"s0", "s6", "nlohmann_json", "catch2"}
+ALLOWED_PACKAGES = {"s0", "s6", "nlohmann_json", "catch2", "sqlite3"}
 ALLOWED_URL_PREFIXES = (
     "https://raw.githubusercontent.com/",
     "https://github.com/catchorg/Catch2/releases/download/",
+    "https://www.sqlite.org/",
 )
 
 
@@ -54,11 +58,66 @@ def _read_from_local(mirror_dir: Path, rel_file: str, pkg: str) -> bytes:
     )
 
 
-def _download_bytes(url: str) -> bytes:
+def _download_raw_bytes(url: str) -> bytes:
     if not url.startswith(ALLOWED_URL_PREFIXES):
         raise ValueError(f"Unexpected dependency URL host/prefix: {url!r}")
-    with urllib.request.urlopen(url, timeout=60) as response:
-        return response.read().removeprefix(b"\xef\xbb\xbf")
+    last_err: Exception | None = None
+    for attempt in range(4):
+        try:
+            req = urllib.request.Request(
+                url, headers={"User-Agent": "ReplayDelta-PrepareDeps/1.0"}
+            )
+            with urllib.request.urlopen(req, timeout=60) as response:
+                return response.read()
+        except Exception as exc:
+            last_err = exc
+            if attempt < 3:
+                time.sleep(1.0)
+    raise RuntimeError(f"Failed to download {url!r} after retries: {last_err}")
+
+
+def _download_bytes(url: str) -> bytes:
+    return _download_raw_bytes(url).removeprefix(b"\xef\xbb\xbf")
+
+
+def _extract_archive_member(
+    item: dict,
+    mirror_dir: Path | None,
+    archive_cache: dict[str, bytes],
+) -> bytes:
+    archive_url = item["archive_url"]
+    expected_archive_sha = item["archive_sha256"]
+    member = item["archive_member"]
+
+    if archive_url in archive_cache:
+        archive_bytes = archive_cache[archive_url]
+    else:
+        if mirror_dir is not None:
+            archive_name = Path(archive_url.split("?")[0]).name
+            candidates = [
+                (mirror_dir / archive_name).resolve(),
+                (mirror_dir / item["package"] / archive_name).resolve(),
+            ]
+            archive_bytes = None
+            for cand in candidates:
+                if cand.is_relative_to(mirror_dir) and cand.is_file():
+                    archive_bytes = cand.read_bytes()
+                    break
+            if archive_bytes is None:
+                raise FileNotFoundError(
+                    f"Missing local archive {archive_name!r} for {item['file']!r} under {mirror_dir}"
+                )
+        else:
+            archive_bytes = _download_raw_bytes(archive_url)
+
+        if _sha256_hex(archive_bytes) != expected_archive_sha:
+            raise ValueError(
+                f"Archive SHA-256 mismatch for {archive_url!r}. Stopped without extracting."
+            )
+        archive_cache[archive_url] = archive_bytes
+
+    with zipfile.ZipFile(io.BytesIO(archive_bytes)) as zf:
+        return zf.read(member)
 
 
 def main() -> int:
@@ -103,6 +162,7 @@ def main() -> int:
     if not isinstance(items, list) or not items:
         raise ValueError("Lock file contains no dependency entries.")
 
+    archive_cache: dict[str, bytes] = {}
     for item in items:
         rel_file = item["file"]
         pkg = item["package"]
@@ -120,7 +180,15 @@ def main() -> int:
             continue
 
         if mirror_dir is not None:
-            data = _read_from_local(mirror_dir, rel_file, pkg)
+            try:
+                data = _read_from_local(mirror_dir, rel_file, pkg)
+            except FileNotFoundError:
+                if "archive_url" in item:
+                    data = _extract_archive_member(item, mirror_dir, archive_cache)
+                else:
+                    raise
+        elif "archive_url" in item:
+            data = _extract_archive_member(item, None, archive_cache)
         else:
             data = _download_bytes(item["url"])
 

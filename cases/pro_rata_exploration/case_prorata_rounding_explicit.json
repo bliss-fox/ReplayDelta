@@ -1,0 +1,38 @@
+{
+  "schema_version": "rd.case.v1",
+  "case_id": "pro_rata_rounding_explicit",
+  "description": "Phase 2C boundary: Indivisible allocation A(5), B(2), S1(4) with explicit pro_rata_rounding_policy=floor_plus_fifo_remainder yields A:3, B:1 and passes independent verification.",
+  "initial_state_kind": "EmptyBook",
+  "input_archive_path": "pro_rata_indivisible_3.mcap",
+  "input_sha256": "c5283f9d652edfaccaa25692c368807586ec0b427889204fde63f520175e903c",
+  "input_channel": "rd/orders",
+  "input_codec": "rd_order_mcap_v1",
+  "baseline_spec": {
+    "engine_id": "reference_book",
+    "rule_version": "price_time_fifo_v1",
+    "read_order": "BizSeqOrder",
+    "clock_mode": "RecordedLogNs",
+    "rng_seed": 0,
+    "fault_profile": "none",
+    "sample_full_queue": true
+  },
+  "candidate_spec": {
+    "engine_id": "reference_book",
+    "rule_version": "pro_rata_by_resting_v1",
+    "pro_rata_rounding_policy": "floor_plus_fifo_remainder",
+    "read_order": "BizSeqOrder",
+    "clock_mode": "RecordedLogNs",
+    "rng_seed": 0,
+    "fault_profile": "none",
+    "sample_full_queue": true
+  },
+  "declared_varied_keys": [
+    "rule_version"
+  ],
+  "expected_invariants": [
+    "rule_specific_allocation",
+    "conservation",
+    "price_rule",
+    "cancel_completeness"
+  ]
+}

@@ -125,6 +125,13 @@ RunnerResult RunnerOrchestrator::Run(const CaseManifest& manifest,
     rec.actual_consumed_sequence.push_back(cmd);
 
     OrderBookStepResult step = adapter.ApplyCommand(cmd, run_side);
+    if (step.end_status == CommandEndStatus::Aborted &&
+        step.diagnostic.rfind("RoundingPolicyRequired", 0) == 0) {
+      result.exit_code = 2;
+      result.preflight_failed = true;
+      result.error_message = step.diagnostic;
+      return result;
+    }
     for (const auto& ev : step.events) {
       sink.WriteTraceEvent(ev);
       rec.events.push_back(ev);
