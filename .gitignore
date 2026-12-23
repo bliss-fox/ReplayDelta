@@ -11,3 +11,7 @@
 *.db
 *.db-shm
 *.db-wal
+/third_party/deps/
+/deps/
+/build/
+/out/

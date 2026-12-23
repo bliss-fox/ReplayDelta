@@ -1,0 +1,144 @@
+"""Prepare and SHA-256 verify locked C++ dependencies. Python standard library only."""
+import argparse
+import hashlib
+import json
+import sys
+import urllib.request
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_OUT_DIR = REPO_ROOT / "third_party" / "deps"
+DEFAULT_LOCK_FILE = REPO_ROOT / "third_party" / "lock.json"
+
+ALLOWED_PACKAGES = {"s0", "s6", "nlohmann_json", "catch2"}
+ALLOWED_URL_PREFIXES = (
+    "https://raw.githubusercontent.com/",
+    "https://github.com/catchorg/Catch2/releases/download/",
+)
+
+
+def _sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _resolve_target(out_dir: Path, rel_file: str, declared_pkg: str) -> Path:
+    if not rel_file or Path(rel_file).is_absolute():
+        raise ValueError(f"Dependency path must be relative: {rel_file!r}")
+    target = (out_dir / rel_file).resolve()
+    if not target.is_relative_to(out_dir):
+        raise ValueError(f"Dependency path escapes out_dir: {rel_file!r}")
+    rel_parts = target.relative_to(out_dir).parts
+    if not rel_parts or rel_parts[0] not in ALLOWED_PACKAGES:
+        raise ValueError(f"Unexpected dependency top-level directory: {rel_file!r}")
+    if declared_pkg not in ALLOWED_PACKAGES or rel_parts[0] != declared_pkg:
+        raise ValueError(f"Package mismatch for {rel_file!r}: {declared_pkg!r}")
+    return target
+
+
+def _read_from_local(mirror_dir: Path, rel_file: str, pkg: str) -> bytes:
+    primary = (mirror_dir / rel_file).resolve()
+    if primary.is_relative_to(mirror_dir) and primary.is_file():
+        return primary.read_bytes()
+
+    filename = Path(rel_file).name
+    pkg_fallback = (mirror_dir / pkg / filename).resolve()
+    if pkg_fallback.is_relative_to(mirror_dir) and pkg_fallback.is_file():
+        return pkg_fallback.read_bytes()
+
+    flat_fallback = (mirror_dir / filename).resolve()
+    if flat_fallback.is_relative_to(mirror_dir) and flat_fallback.is_file():
+        return flat_fallback.read_bytes()
+
+    raise FileNotFoundError(
+        f"Missing local mirror file for {rel_file!r} under {mirror_dir}"
+    )
+
+
+def _download_bytes(url: str) -> bytes:
+    if not url.startswith(ALLOWED_URL_PREFIXES):
+        raise ValueError(f"Unexpected dependency URL host/prefix: {url!r}")
+    with urllib.request.urlopen(url, timeout=60) as response:
+        return response.read().removeprefix(b"\xef\xbb\xbf")
+
+
+def main() -> int:
+    cli = argparse.ArgumentParser(description=__doc__)
+    src = cli.add_mutually_exclusive_group(required=True)
+    src.add_argument(
+        "--download",
+        action="store_true",
+        help="Download locked files from allowed HTTPS endpoints",
+    )
+    src.add_argument(
+        "--local",
+        type=Path,
+        metavar="MIRROR_DIR",
+        help="Use a prepared offline directory containing locked dependencies",
+    )
+    cli.add_argument(
+        "--out-dir",
+        type=Path,
+        default=DEFAULT_OUT_DIR,
+        help=f"Output directory (default: {DEFAULT_OUT_DIR})",
+    )
+    cli.add_argument(
+        "--lock-file",
+        type=Path,
+        default=DEFAULT_LOCK_FILE,
+        help=f"Path to lock.json (default: {DEFAULT_LOCK_FILE})",
+    )
+    args = cli.parse_args()
+
+    out_dir = args.out_dir.resolve()
+    lock_file = args.lock_file.resolve()
+    mirror_dir = args.local.resolve() if args.local is not None else None
+
+    lock_data = json.loads(lock_file.read_text(encoding="utf-8"))
+    if lock_data.get("schema_version") != "rd.deps.lock.v1":
+        raise ValueError(
+            f"Unsupported lock schema_version: {lock_data.get('schema_version')!r}"
+        )
+
+    items = lock_data.get("files")
+    if not isinstance(items, list) or not items:
+        raise ValueError("Lock file contains no dependency entries.")
+
+    for item in items:
+        rel_file = item["file"]
+        pkg = item["package"]
+        expected_sha = item["sha256"]
+        target = _resolve_target(out_dir, rel_file, pkg)
+
+        if target.exists():
+            if not target.is_file():
+                raise ValueError(f"Expected file but found non-file at {target}")
+            existing_bytes = target.read_bytes()
+            if _sha256_hex(existing_bytes) != expected_sha:
+                raise ValueError(
+                    f"Unexpected SHA-256 for existing {target}. Stopped without overwriting it."
+                )
+            continue
+
+        if mirror_dir is not None:
+            data = _read_from_local(mirror_dir, rel_file, pkg)
+        else:
+            data = _download_bytes(item["url"])
+
+        if _sha256_hex(data) != expected_sha:
+            raise ValueError(
+                f"SHA-256 mismatch for {rel_file}. Stopped without writing to disk."
+            )
+
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+
+    print(f"Verified {len(items)} locked files in {out_dir}.")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(1)

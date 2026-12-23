@@ -1,0 +1,37 @@
+{
+  "schema_version": "rd.case.v1",
+  "case_id": "four_orders_noindex_unreadable",
+  "description": "Case 2B-ii: noindex_orders.mcap lacks MCAP message indexes; Baseline uses FileOrder and Candidate uses LogTimeOrder -> UnreadableInput / InsufficientEvidence (exit 12).",
+  "initial_state_kind": "EmptyBook",
+  "input_archive_path": "noindex_orders.mcap",
+  "input_sha256": "76fc82ff1c62f1980a8eedb65a140d1910f1297d569cc321f64efcbe7486138a",
+  "input_channel": "rd/orders",
+  "input_codec": "rd_order_mcap_v1",
+  "baseline_spec": {
+    "engine_id": "liquibook_v2",
+    "rule_version": "price_time_fifo_v1",
+    "read_order": "FileOrder",
+    "clock_mode": "RecordedLogNs",
+    "rng_seed": 0,
+    "fault_profile": "none",
+    "sample_full_queue": true
+  },
+  "candidate_spec": {
+    "engine_id": "liquibook_v2",
+    "rule_version": "price_time_fifo_v1",
+    "read_order": "LogTimeOrder",
+    "clock_mode": "RecordedLogNs",
+    "rng_seed": 0,
+    "fault_profile": "none",
+    "sample_full_queue": true
+  },
+  "declared_varied_keys": [
+    "read_order"
+  ],
+  "expected_invariants": [
+    "fifo_priority",
+    "conservation",
+    "price_rule",
+    "cancel_completeness"
+  ]
+}

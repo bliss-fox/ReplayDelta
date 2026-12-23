@@ -1,0 +1,35 @@
+{
+  "schema_version": "rd.case.v1",
+  "case_id": "four_orders_repeat_clean",
+  "description": "Case 2A: Both sides use liquibook_v2 with BizSeqOrder on orders_4.mcap; A and B are ValidZeroOutput and both runs match (exit 0).",
+  "initial_state_kind": "EmptyBook",
+  "input_archive_path": "orders_4.mcap",
+  "input_sha256": "7b79d0239269d70d062714185d7d08d2abf74119df947bafcbfe18aa9bc1a9e4",
+  "input_channel": "rd/orders",
+  "input_codec": "rd_order_mcap_v1",
+  "baseline_spec": {
+    "engine_id": "liquibook_v2",
+    "rule_version": "price_time_fifo_v1",
+    "read_order": "BizSeqOrder",
+    "clock_mode": "RecordedLogNs",
+    "rng_seed": 0,
+    "fault_profile": "none",
+    "sample_full_queue": true
+  },
+  "candidate_spec": {
+    "engine_id": "liquibook_v2",
+    "rule_version": "price_time_fifo_v1",
+    "read_order": "BizSeqOrder",
+    "clock_mode": "RecordedLogNs",
+    "rng_seed": 0,
+    "fault_profile": "none",
+    "sample_full_queue": true
+  },
+  "declared_varied_keys": [],
+  "expected_invariants": [
+    "fifo_priority",
+    "conservation",
+    "price_rule",
+    "cancel_completeness"
+  ]
+}

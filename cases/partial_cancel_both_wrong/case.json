@@ -1,0 +1,35 @@
+{
+  "schema_version": "rd.case.v1",
+  "case_id": "partial_cancel_both_wrong",
+  "description": "Case 3B: Both sides use liquibook_v2 with BizSeqOrder and fault_profile=trust-raw-open-qty-after-cancel on cancel_4.mcap -> zero event diff but BothBuildsViolatedInvariant (exit 14).",
+  "initial_state_kind": "EmptyBook",
+  "input_archive_path": "cancel_4.mcap",
+  "input_sha256": "d6f6d6c7312385ebdf09a437a1160522612700443d3b6d662780f5ad85c7d167",
+  "input_channel": "rd/orders",
+  "input_codec": "rd_order_mcap_v1",
+  "baseline_spec": {
+    "engine_id": "liquibook_v2",
+    "rule_version": "price_time_fifo_v1",
+    "read_order": "BizSeqOrder",
+    "clock_mode": "RecordedLogNs",
+    "rng_seed": 0,
+    "fault_profile": "trust-raw-open-qty-after-cancel",
+    "sample_full_queue": true
+  },
+  "candidate_spec": {
+    "engine_id": "liquibook_v2",
+    "rule_version": "price_time_fifo_v1",
+    "read_order": "BizSeqOrder",
+    "clock_mode": "RecordedLogNs",
+    "rng_seed": 0,
+    "fault_profile": "trust-raw-open-qty-after-cancel",
+    "sample_full_queue": true
+  },
+  "declared_varied_keys": [],
+  "expected_invariants": [
+    "fifo_priority",
+    "conservation",
+    "price_rule",
+    "cancel_completeness"
+  ]
+}
