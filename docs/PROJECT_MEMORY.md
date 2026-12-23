@@ -4,6 +4,37 @@
 
 这里保留会影响下一次实现选择的观察、取舍和重审条件。[四组实验](../experiments/README.md)各自独立。由实验推导的架构仍属[设计提案](design.md)，实施范围查当前交接。
 
+## 2026-12-23 · Phase 1 原型实现实证与关键取舍
+
+在 `main` 基线 [`274f723`](https://github.com/bliss-fox/ReplayDelta/commit/274f723b83fda557b2339cc22bd7bdafbd1cd0fd) 上完成 Phase 1（“四笔订单报告”原型）C++20 引擎、MCAP I/O、双适配器与 6 组 CTest / 端到端对照后，以下实证观察直接修正了原设计假设与实现边界：
+
+1. **到达顺序 FIFO vs `biz_seq`（跨模块反例）**
+   - **观察与反例**：在 Case 1（`four_orders_reordered`，`FileOrder` vs `LogTimeOrder`）以及 `CE-01`/`CE-02` 中，订单 `B`（`biz_seq=2`）可能在 `A`（`biz_seq=1`）之前进入撮合器。初期 `ReferenceBookAdapter` 在引擎内部按 `biz_seq` 排序同价位队列，导致其在输入乱序到达时与 `liquibook_v2` 的真实撮合队列分歧，并被 `OrderBookInvariantsEvaluator` 误报 `FifoPriorityViolation`。
+   - **取舍**：`ReferenceBookAdapter` 与 `OrderBookInvariantsEvaluator` 必须统一按进入撮合引擎的**实际到达顺序**（`input_pos` 升序）维护同价位 FIFO 队列，绝不在撮合器内部按 `biz_seq` 隐式重排；当读取策略为 `BizSeqOrder` 时，`McapArchiveReader` 已在读取阶段按 `biz_seq` 排序后再赋予 `input_pos`，两种视角自然一致。
+   - **证据与代价**：见 [reference_adapter.cpp](../src/adapters/orderbook/src/reference_adapter.cpp) 与 [orderbook_invariants.cpp](../src/adapters/orderbook/src/orderbook_invariants.cpp)。代价是若未来引入“引擎内独立按业务序号重排缓冲”的规则变体，必须在 `rule_version` 中显式声明。
+   - **重审条件**：Phase 2 引入显式乱序重排缓冲区、多通道聚合或非 FIFO 分配规则（如 Pro-Rata）时重审。
+
+2. **`NewLimit` 不发射 `OrderAccepted` 事件**
+   - **观察**：原直觉常把“每笔接纳限价单发射一条 `OrderAccepted`”当作基准，但在四笔订单与截断对照中，`A`、`B` 静默挂单零输出（`emitted_event_count == 0`）才对应“正常零输出（`ValidZeroOutput`）与中断缺证（`MissingEndMarker`）”的清晰区分；同时首笔成交可保持 `output_ordinal == 0`。
+   - **取舍**：保留 `TraceEventKind::OrderAccepted` 枚举定义但不发射，接纳语义统一由 `CommandEndMarker(Completed)` 承载（见 [types.hpp](../src/core/include/replaydelta/core/model/types.hpp) 与 [liquibook_adapter.cpp](../src/adapters/orderbook/src/liquibook_adapter.cpp)）。
+   - **代价与重审条件**：Phase 1 下游无法仅凭事件流（不看 `end_markers`）区分“静默挂单”与“空执行”；若 Phase 2 需要跨适配器统一接纳时间戳或外部回执事件流，需重新评估是否补充显式 `OrderAccepted` 开关。
+
+3. **三类错误严格分流，互不掩盖**
+   - **观察**：将读档失败与载荷违规或过程截断混在一起，会丢失“不可读归档”“输入违规拒绝”与“运行中途中断”之间的可追责边界。
+   - **取舍**：在 [i_input_archive_reader.hpp](../src/core/include/replaydelta/core/interfaces/i_input_archive_reader.hpp) 与 [verdict_engine.cpp](../src/core/src/pipeline/verdict_engine.cpp) 中强制三路分流——
+     - MCAP 容器/索引错误（`!reader.open()` 或 `!view.status().ok()`，如 `NoMessageIndex`）：置 `mcap_read_ok=false` 交由 `verdict_engine` 判为 `UnreadableInput` / `InsufficientEvidence`（退出码 `12`）；
+     - 载荷解码、业务字段越界或 Phase 1 不支持命令（如 `SnapshotRef`、`Cancel qty_lots > 0`、`Checkpoint`/`Restore`）：归为 `ValidationError` 直接在预检阶段失败（退出码 `2`）；
+     - 双方正常结束但消费长度不等（`has_clean_eof_summary == true`）：判为 `SuspendedInputMismatch`（退出码 `11`）；末尾半截截断或缺少结束标记（`!has_clean_eof_summary` 或 `MissingEndMarker`）：判为 `InsufficientEvidence`（退出码 `12`）或与输入不一致叠加时的 `InputMismatchAndInsufficientEvidence`（退出码 `13`）。
+   - **代价与重审条件**：要求调用方与下游脚本严格按退出码语义处理；若后续接入多通道容错读取，需在不掩盖任何单通道缺失的前提下扩展诊断结构体。
+
+4. **工程边界与编译链接隔离**
+   - **观察与约束处理**：
+     - 同一静态库 `replaydelta_mcap_io` 中同时包含 `mcap_archive_reader.cpp`（定义 `MCAP_IMPLEMENTATION`）与 `mcap_fixture_writer.cpp` 时，Windows MSVC 默认宏会触发 `LNK4217` 符号导出/导入告警，在 `mcap_archive_reader.cpp` 定义 `MCAP_PUBLIC` 为空可消除该告警；
+     - `mcap::FileReader` 配合 RAII C 文件打开（`_wfopen_s` / `std::fopen`）规避了 `mcap::FileStreamReader` 在部分 EOF 路径下的 `failbit` 误判（见 [mcap_archive_reader.cpp](../src/io/mcap/src/mcap_archive_reader.cpp)）；
+     - Liquibook 撤单回调中 `cb.quantity` 在部分路径可能已置 `0`，`cb_order_cancel` 需在调用 `book_.cancel(...)` 前捕获 `pre_cancel_open_qty` 以准确计算已撤量；
+     - 仅对 [liquibook_adapter.cpp](../src/adapters/orderbook/src/liquibook_adapter.cpp) 单翻译单元隔离 `/wd4834`，所有自研代码保持 `/W4 /WX` 零警告；`replaydelta_core` 严禁依赖 `s0`/`s6`。
+   - **重审条件**：升级 Foxglove MCAP（> 2.2.0）或开启 Zstd/LZ4 压缩、迁移到 Linux/Clang/GCC 时，需重新核验 `MCAP_PUBLIC` 与文件打开封装以及跨平台编译器警告基线。
+
 ## 2026-12-19 · 为什么把主动探索写进愿景
 
 在 `ca8d5f6` 的[联合实验](../experiments/cross-check/result.txt)中，读取次序改变了谁先成交。若要验证撮合器重构，两路输入已不可比。若恰好想研究读取策略，这两份记录又成了有价值的对照。**同一份证据能支持什么，取决于我们提出了什么问题。**
