@@ -4,6 +4,25 @@
 
 这里保留会影响下一次实现选择的观察、取舍和重审条件。[四组实验](../experiments/README.md)各自独立。由实验推导的架构仍属[设计提案](design.md)，实施范围查当前交接。
 
+## 2026-12-23 · Phase 2（2A / 2B / 2C）实现实证与关键取舍
+
+在 Phase 1 推送基线 [`e8ec78e`](https://github.com/bliss-fox/ReplayDelta/commit/e8ec78efd911e31dd705b234d6dad4a87834e148) 上顺序落地 Phase 2A（SQLite 单写者恢复）、Phase 2B（分块摘要与 DAG 缩减）与 Phase 2C（Pro-Rata 规则探索）后，以下实证观察记录为长期取舍：
+
+1. **静态锁定 SQLite `3.50.4` amalgamation（拒绝动态 `winsqlite3.dll` 漂移）**
+   - **观察**：本机 Windows SDK `10.0.26100.0` `winsqlite3.h` 标定 `"3.51.1"`，而系统 `System32\winsqlite3.dll` 已漂移至 `"3.53.4"`；动态链接会破坏跨机可复现性。
+   - **取舍**：在 [lock.json](../third_party/lock.json) 中按压缩包与单文件双 SHA-256 锁定官方 `sqlite-amalgamation-3500400.zip`（`3.50.4`，与本机 Python 3.13.14 内置 SQLite 版本完全一致），以独立静态 C 目标 `sqlite3_amalgamation`（`/w` 隔离）编入 [replaydelta_recovery](../src/recovery/src/journal_store.cpp)。
+   - **重审条件**：升级 SQLite 小版本时同步更新 `lock.json` 并重跑 100 笔同价买单恢复回归。
+
+2. **DAG 多语义边保留与终盘汇合判定**
+   - **观察**：同一对命令 `(u, v)` 可能同时拥有 `maker_to_taker` 与 `checkpoint_active_subset` 两种因果语义；若按 `(u, v)` 粗去重会丢弃跨检查点精细子集标签。另在判断缩减是否“保留终盘汇合证据”时，仅比较终盘总量不足以区分“队列剩余不同但总量相同”，必须同时核对 `queue_order_comparison_status == Matched` 与每笔存活订单的累计成交量一致。
+   - **取舍**：[case_reducer.cpp](../src/core/src/analysis/case_reducer.cpp) 邻接表按 `(u, v)` 去重，边列表按 `(u, v, kind)` 保留全部因果语义；实测在 `pro_rata_fifo_vs_prorata` 上 DAG 缩减仅需 `5` / `3` 次重跑（同预算公平谓词 `ddmin` 需 `19` / `13` 次）。
+   - **重审条件**：后续在更大规模长轨迹（千级以上命令）上若 DAG 缩减收益低于 `ddmin`，按停点原则收敛自研缩减器。
+
+3. **Pro-Rata 引擎与独立规则验算器零代码共享 + 零头舍入拒绝静默默认**
+   - **观察**：在 `A6/B2/S1(4)/S2(4)` 上若错误实现为均分 `(2,2)`，B 依然提前成交且总量 `(6,2)` 完全守恒；且在不可整除例 `A5/B2/S1(4)` 上不同舍入策略会直接改变成交分配。
+   - **取舍**：[reference_adapter.cpp](../src/adapters/orderbook/src/reference_adapter.cpp) 与 [orderbook_invariants.cpp](../src/adapters/orderbook/src/orderbook_invariants.cpp) 分别独立实现按在簿余量比例分配公式（绝不共享分配 helper）；遇到不可整除零头而未显式声明 `pro_rata_rounding_policy` 时，在变更盘口前直接中止并以退出码 `2` 报 `RoundingPolicyRequired`。
+   - **重审条件**：引入新分配制度（如按时间加权或最小成交单位门槛）时沿用独立规则验算器分派模式。
+
 ## 2026-12-23 · Phase 1 原型实现实证与关键取舍
 
 在 `main` 基线 [`274f723`](https://github.com/bliss-fox/ReplayDelta/commit/274f723b83fda557b2339cc22bd7bdafbd1cd0fd) 上完成 Phase 1（“四笔订单报告”原型）C++20 引擎、MCAP I/O、双适配器与 6 组 CTest / 端到端对照后，以下实证观察直接修正了原设计假设与实现边界：
