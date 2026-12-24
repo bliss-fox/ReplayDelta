@@ -37,8 +37,10 @@ jobs:
             exit 1
           fi
 
-      - name: Verify CMakePresets.json and lock.json syntax
+      - name: Verify CMakePresets.json, lock.json, LICENSE and CHANGELOG.md
         run: |
+          test -s LICENSE
+          test -s CHANGELOG.md
           python3 -c "import json; json.load(open('CMakePresets.json', encoding='utf-8')); json.load(open('third_party/lock.json', encoding='utf-8')); print('JSON OK')"
 
   windows-msvc:
@@ -77,6 +79,7 @@ jobs:
             -DepsDir third_party/deps `
             -BuildDir $buildDir `
             -Build -Test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: End-to-End CLI Smoke (Genesis Import + Bench)
         shell: pwsh
@@ -129,6 +132,42 @@ jobs:
           "$EXE" genesis-import --world cases/phase4_interop/genesis_plate_pivot_isolated/genesis_world_run.json --baseline-rev 1 --candidate-rev 2 --expected-varied pivot_x_mm --out-dir build/ci-e2e/plate_case
           "$EXE" genesis-audit --case build/ci-e2e/plate_case/case.json --out-dir build/ci-e2e/plate_audit
           "$EXE" bench --orders 500 --warmup 50 --memory-only --out-dir build/ci-e2e/bench
+
+  linux-sanitizers:
+    name: Ubuntu x64 (clang ASan+UBSan Debug)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Ninja and Clang toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake clang llvm
+
+      - name: Download & SHA-256 verify locked dependencies
+        run: python3 scripts/prepare_deps.py --download --out-dir third_party/deps
+
+      - name: Configure, Build (ASan+UBSan Debug), and Run All CTests
+        env:
+          CC: clang
+          CXX: clang++
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:strict_string_checks=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          chmod +x scripts/build.sh
+          ./scripts/build.sh --config Debug --sanitizers --deps-dir third_party/deps --build-dir build/ci-linux-clang-san --build --test
+
+      - name: End-to-End CLI Smoke under ASan+UBSan
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:strict_string_checks=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          EXE="build/ci-linux-clang-san/replaydelta"
+          "$EXE" pipeline --case cases/four_orders_repeat_trunc/case_2a.json --out-dir build/ci-e2e-san/case_2a
+          "$EXE" genesis-import --world cases/phase4_interop/genesis_plate_pivot_isolated/genesis_world_run.json --baseline-rev 1 --candidate-rev 2 --expected-varied pivot_x_mm --out-dir build/ci-e2e-san/plate_case
+          "$EXE" genesis-audit --case build/ci-e2e-san/plate_case/case.json --out-dir build/ci-e2e-san/plate_audit
+          "$EXE" bench --orders 200 --warmup 20 --memory-only --out-dir build/ci-e2e-san/bench
 
   macos:
     name: macOS AppleClang (Ninja Release)

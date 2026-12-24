@@ -1,5 +1,8 @@
 # ReplayDelta
 
+[![CI](https://github.com/bliss-fox/ReplayDelta/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/bliss-fox/ReplayDelta/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 **如果今晚让 AI 重写撮合器，明早我凭什么决定要不要换掉旧版？**<br>
 *If AI rewrote my matching engine overnight, what evidence would I want before switching to it in the morning?*
 
@@ -11,11 +14,11 @@ I want people to feel free to question, take apart and change systems that have 
 > **Ultimately, I want to make tools that help other people become creators too.**<br>
 > [三个项目的共同愿景 / Our shared vision](docs/PROJECT_VISION.md#shared-vision)
 
-**现在可以试什么？**　完整的 **C++20 命令行引擎 `replaydelta`（Phase 1–5）** 与[四组独立原始探针](#run)均可在本地离线构建与复跑：涵盖四笔订单差分报告（区分输入重排、顺位/守恒违例与缺证未知）、静态 SQLite `3.50.4` WAL 单写者快照恢复（100 笔同价买单验收）、分块摘要与 DAG 缩减、按余量比例分配规则探索、真实 [Genesis](https://github.com/bliss-fox/Genesis) `world_release` JSON 只读摄取与因果隔离审计、[TraceDesk](https://github.com/bliss-fox/TraceDesk) 五元组证据包与 v0.2 原子审查导出、独立复现案例打包、双路径性能基准，以及跨平台 POSIX 移植与三平台 GitHub Actions CI 工作流。真实硬件掉电、多写者并发、Linux/macOS 真机 CI 首跑实证与跨仓库源码改动仍在待验或范围之外。
+**现在可以试什么？**　完整的 **C++20 命令行引擎 `replaydelta`（Phase 1–5）** 与[四组独立原始探针](#run)均可在本地离线构建与复跑：涵盖四笔订单差分报告（区分输入重排、顺位/守恒违例与缺证未知）、静态 SQLite `3.50.4` WAL 单写者快照恢复（100 笔同价买单验收）、分块摘要与 DAG 缩减、按余量比例分配规则探索、真实 [Genesis](https://github.com/bliss-fox/Genesis) `world_release` JSON 只读摄取与因果隔离审计、[TraceDesk](https://github.com/bliss-fox/TraceDesk) 五元组证据包与 v0.2 原子审查导出、独立复现案例打包、双路径性能基准，以及跨平台 POSIX 移植与已在 Windows（MSVC 19.44/19.52）、Ubuntu（GCC 15 / Clang 21）与 macOS ARM64（AppleClang 21）6/6 全绿实跑验证的 GitHub Actions CI 工作流（并已配置 Linux Clang `ASan+UBSan` 作业与三平台 Release 打包工作流）。真实硬件掉电、多写者并发与跨仓库源码改动仍在待验或范围之外。
 
-**What can I try today?**　Both the **C++20 `replaydelta` engine/CLI (Phases 1–5)** and the [four standalone original probes](#run) can be built and reproduced offline: four-order differential reporting (separating input reordering, priority/conservation violations, and missing evidence), static SQLite `3.50.4` WAL single-writer checkpoint recovery (100 same-price bids acceptance), chunked digests & DAG reduction, pro-rata rule exploration, read-only ingestion & causal isolation audit of real [Genesis](https://github.com/bliss-fox/Genesis) `world_release` JSON runs, [TraceDesk](https://github.com/bliss-fox/TraceDesk) 5-tuple evidence bundles & v0.2 atomic exports, standalone case packaging, dual-path benchmarking, and POSIX portability plus 3-OS GitHub Actions CI. Hardware power-loss testing, multi-writer concurrency, live Linux/macOS CI runs after push, and cross-repo code changes remain pending or outside current scope.
+**What can I try today?**　Both the **C++20 `replaydelta` engine/CLI (Phases 1–5)** and the [four standalone original probes](#run) can be built and reproduced offline: four-order differential reporting (separating input reordering, priority/conservation violations, and missing evidence), static SQLite `3.50.4` WAL single-writer checkpoint recovery (100 same-price bids acceptance), chunked digests & DAG reduction, pro-rata rule exploration, read-only ingestion & causal isolation audit of real [Genesis](https://github.com/bliss-fox/Genesis) `world_release` JSON runs, [TraceDesk](https://github.com/bliss-fox/TraceDesk) 5-tuple evidence bundles & v0.2 atomic exports, standalone case packaging, dual-path benchmarking, and POSIX portability verified 6/6 green on live 3-OS GitHub Actions CI across Windows (MSVC 19.44/19.52), Ubuntu (GCC 15 / Clang 21), and macOS ARM64 (AppleClang 21), plus a Linux Clang `ASan+UBSan` CI job and 3-OS release packaging workflow. Hardware power-loss testing, multi-writer concurrency, and cross-repo code changes remain pending or outside current scope.
 
-[项目愿景 / Vision](docs/PROJECT_VISION.md) · [设计契约 / Design](docs/design.md) · [工程取舍 / Engineering notes](docs/engineering-notes.md) · [40 个开源项目 / Systems survey](docs/research.md)
+[项目愿景 / Vision](docs/PROJECT_VISION.md) · [设计契约 / Design](docs/design.md) · [工程取舍 / Engineering notes](docs/engineering-notes.md) · [40 个开源项目 / Systems survey](docs/research.md) · [更新日志 / Changelog](CHANGELOG.md) · [MIT 许可 / License](LICENSE)
 
 ## 产品蓝图 · Product blueprint
 
@@ -107,6 +110,8 @@ The repository provides both the **C++20 `replaydelta` engine & CLI** (43 SHA-25
 
 ### 快速构建与运行引擎 · Build & run `replaydelta` (Windows / Linux / macOS)
 
+预编译三平台发行包（含 `replaydelta` 二进制、`cases/`、`LICENSE` 与 `SHA256SUMS.txt`）见 [GitHub Releases](https://github.com/bliss-fox/ReplayDelta/releases)；也可按下方步骤离线自编译。
+
 Windows x64 (PowerShell + VS 2022 MSVC):
 
 ```powershell
@@ -132,6 +137,8 @@ Linux / macOS (Bash + Ninja + GCC / Clang, CI workflow in [.github/workflows/ci.
 ```bash
 python3 scripts/prepare_deps.py --download --out-dir third_party/deps
 bash scripts/build.sh --config Release --deps-dir third_party/deps --build --test
+# 可选：在 Linux/macOS Clang 或 GCC 下启用 ASan + UBSan 调试构建
+# CC=clang CXX=clang++ bash scripts/build.sh --config Debug --sanitizers --deps-dir third_party/deps --build --test
 ```
 
 ### 四组原始对照探针 · Standalone baseline probes (`experiments/`, unmodified)
@@ -178,4 +185,4 @@ For the Python-only experiment, run `python -B sqlite-check/check_sqlite.py` fro
 
 ## 维护与交接 · Project handoff
 
-[项目愿景 / Vision](docs/PROJECT_VISION.md) · [技术取舍与经验 / Engineering memory](docs/PROJECT_MEMORY.md) · [当前交接 / Current handoff](docs/CURRENT_HANDOFF.md) · [换机核对 / Migration](docs/PROJECT_MEMORY.md#move) · [接手约定 / Agent guide](AGENTS.md)
+[项目愿景 / Vision](docs/PROJECT_VISION.md) · [技术取舍与经验 / Engineering memory](docs/PROJECT_MEMORY.md) · [当前交接 / Current handoff](docs/CURRENT_HANDOFF.md) · [更新日志 / Changelog](CHANGELOG.md) · [换机核对 / Migration](docs/PROJECT_MEMORY.md#move) · [接手约定 / Agent guide](AGENTS.md) · [MIT License](LICENSE)

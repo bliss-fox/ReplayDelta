@@ -8,6 +8,7 @@ BUILD_DIR=""
 CONFIGURE_ONLY=0
 DO_BUILD=0
 DO_TEST=0
+ENABLE_SANITIZERS=0
 
 usage() {
   cat <<'EOF'
@@ -16,6 +17,7 @@ Usage: scripts/build.sh [options]
   --preset <name>            Explicit CMake preset override
   --deps-dir <path>          Verified dependencies directory (default: third_party/deps)
   --build-dir <path>         Isolated build directory override
+  --sanitizers               Enable ASan + UBSan (GCC/Clang)
   --configure-only           Configure only without building
   --build                    Build targets after configuring
   --test                     Run ctest --output-on-failure after building
@@ -54,6 +56,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --configure-only)
       CONFIGURE_ONLY=1
+      shift
+      ;;
+    --sanitizers)
+      ENABLE_SANITIZERS=1
       shift
       ;;
     --build)
@@ -101,14 +107,22 @@ if [[ -z "$PRESET" ]]; then
 fi
 
 if [[ -z "$BUILD_DIR" ]]; then
-  BUILD_DIR="${REPO_ROOT}/build/${PRESET}"
+  if [[ "$ENABLE_SANITIZERS" -eq 1 ]]; then
+    BUILD_DIR="${REPO_ROOT}/build/${PRESET}-san"
+  else
+    BUILD_DIR="${REPO_ROOT}/build/${PRESET}"
+  fi
 elif [[ "$BUILD_DIR" != /* ]]; then
   BUILD_DIR="${PWD}/${BUILD_DIR}"
 fi
 
 cd "$REPO_ROOT"
 
-CMAKE_ARGS=(--preset "$PRESET" "-DREPLAYDELTA_DEPS_DIR=${DEPS_DIR}" -B "$BUILD_DIR")
+SAN_FLAG="OFF"
+if [[ "$ENABLE_SANITIZERS" -eq 1 ]]; then
+  SAN_FLAG="ON"
+fi
+CMAKE_ARGS=(--preset "$PRESET" "-DREPLAYDELTA_DEPS_DIR=${DEPS_DIR}" "-DREPLAYDELTA_ENABLE_SANITIZERS=${SAN_FLAG}" -B "$BUILD_DIR")
 cmake "${CMAKE_ARGS[@]}"
 
 if [[ "$CONFIGURE_ONLY" -eq 1 && "$DO_BUILD" -eq 0 ]]; then

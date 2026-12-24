@@ -3,6 +3,16 @@ project(ReplayDelta VERSION 0.5.0 LANGUAGES C CXX)
 
 find_package(Threads REQUIRED)
 
+option(REPLAYDELTA_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer on GCC/Clang" OFF)
+if(REPLAYDELTA_ENABLE_SANITIZERS)
+  if(MSVC)
+    message(FATAL_ERROR "REPLAYDELTA_ENABLE_SANITIZERS is supported on GCC/Clang only.")
+  endif()
+  if(NOT CMAKE_C_COMPILER_ID STREQUAL CMAKE_CXX_COMPILER_ID)
+    message(FATAL_ERROR "REPLAYDELTA_ENABLE_SANITIZERS requires matching C and C++ compilers (got C='${CMAKE_C_COMPILER_ID}', CXX='${CMAKE_CXX_COMPILER_ID}').")
+  endif()
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -98,6 +108,12 @@ else()
   target_compile_options(sqlite3_amalgamation PRIVATE -w)
 endif()
 
+if(REPLAYDELTA_ENABLE_SANITIZERS)
+  target_compile_options(liquibook_simple PRIVATE -fsanitize=address -fno-omit-frame-pointer)
+  target_compile_options(Catch2WithMain PRIVATE -fsanitize=address -fno-omit-frame-pointer)
+  target_compile_options(sqlite3_amalgamation PRIVATE -fsanitize=address -fno-omit-frame-pointer)
+endif()
+
 function(replaydelta_apply_strict_flags target)
   target_compile_features(${target} PRIVATE cxx_std_20)
   if(MSVC)
@@ -112,6 +128,17 @@ function(replaydelta_apply_strict_flags target)
     )
   else()
     target_compile_options(${target} PRIVATE -Wall -Wextra -Werror)
+    if(REPLAYDELTA_ENABLE_SANITIZERS)
+      target_compile_options(${target} PRIVATE
+        -fsanitize=address,undefined
+        -fno-omit-frame-pointer
+        -fno-sanitize-recover=all
+      )
+      get_target_property(_rd_target_type ${target} TYPE)
+      if(_rd_target_type STREQUAL "EXECUTABLE")
+        target_link_options(${target} PRIVATE -fsanitize=address,undefined)
+      endif()
+    endif()
   endif()
   target_compile_definitions(${target} PRIVATE
     "REPLAYDELTA_GIT_COMMIT=\"${REPLAYDELTA_GIT_COMMIT}\""
