@@ -91,6 +91,17 @@ TEST_CASE("Phase 5: Cross-platform build presets and GitHub Actions CI workflow 
   const std::string ci_text = read_text_file(ci_yml);
   REQUIRE(ci_text.find("windows-latest") != std::string::npos);
   REQUIRE(ci_text.find("ubuntu-latest") != std::string::npos);
-  REQUIRE(ci_text.find("macos-latest") != std::string::npos);
+  REQUIRE((ci_text.find("macos-15") != std::string::npos ||
+           ci_text.find("macos-latest") != std::string::npos));
+  REQUIRE(ci_text.find("linux-sanitizers") != std::string::npos);
+  REQUIRE(ci_text.find("--sanitizers") != std::string::npos);
   REQUIRE(ci_text.find("b8bb0c7bd52ce7178407a791972c55c4c3d77548") != std::string::npos);
+
+  REQUIRE(std::filesystem::exists(source_dir() / "LICENSE"));
+  REQUIRE(std::filesystem::exists(source_dir() / "CHANGELOG.md"));
+  const auto release_yml = source_dir() / ".github/workflows/release.yml";
+  REQUIRE(std::filesystem::exists(release_yml));
+  const std::string release_text = read_text_file(release_yml);
+  REQUIRE(release_text.find("b8bb0c7bd52ce7178407a791972c55c4c3d77548") != std::string::npos);
+  REQUIRE(release_text.find("SHA256SUMS.txt") != std::string::npos);
 }
