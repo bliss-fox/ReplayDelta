@@ -236,9 +236,13 @@ bool DualPathBenchmark::Run(const DualPathBenchmarkConfig& config,
 
     auto remove_sqlite_triplet = [](const std::filesystem::path& db) {
       std::error_code rm_ec;
+      std::filesystem::path wal = db;
+      wal += "-wal";
+      std::filesystem::path shm = db;
+      shm += "-shm";
       std::filesystem::remove(db, rm_ec);
-      std::filesystem::remove(std::filesystem::path(db.string() + "-wal"), rm_ec);
-      std::filesystem::remove(std::filesystem::path(db.string() + "-shm"), rm_ec);
+      std::filesystem::remove(wal, rm_ec);
+      std::filesystem::remove(shm, rm_ec);
     };
     struct SqliteTripletGuard {
       std::filesystem::path db;

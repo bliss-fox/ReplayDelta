@@ -38,6 +38,15 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 namespace replaydelta::tests {
@@ -80,6 +89,19 @@ private:
   std::filesystem::path path_;
 };
 
+inline std::filesystem::path path_from_utf8(std::string_view utf8) {
+  if (utf8.empty()) {
+    return {};
+  }
+  return std::filesystem::path(
+      std::u8string(reinterpret_cast<const char8_t*>(utf8.data()), utf8.size()));
+}
+
+inline std::string path_to_utf8(const std::filesystem::path& p) {
+  const auto u8 = p.u8string();
+  return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+}
+
 inline std::filesystem::path source_dir() {
 #ifdef REPLAYDELTA_SOURCE_DIR
   return std::filesystem::path(REPLAYDELTA_SOURCE_DIR);
@@ -95,8 +117,10 @@ inline std::filesystem::path case_path(std::string_view rel) {
 inline std::filesystem::path cli_path() {
 #ifdef REPLAYDELTA_CLI_PATH
   return std::filesystem::path(REPLAYDELTA_CLI_PATH);
-#else
+#elif defined(_WIN32)
   return std::filesystem::path("replaydelta.exe");
+#else
+  return std::filesystem::path("./replaydelta");
 #endif
 }
 
@@ -304,6 +328,83 @@ inline CliRunResult run_cli(const std::vector<std::string>& args) {
 
   CliRunResult res;
   res.exit_code = static_cast<int>(exit_code);
+  res.stdout_text = read_text_file(stdout_file);
+  res.stderr_text = read_text_file(stderr_file);
+  return res;
+}
+#else
+inline CliRunResult run_cli(const std::vector<std::string>& args) {
+  TempDir io_tmp("replaydelta_cli_io_");
+  const auto stdout_file = io_tmp.child("stdout.txt");
+  const auto stderr_file = io_tmp.child("stderr.txt");
+
+  const int fd_out = ::open(stdout_file.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  const int fd_err = ::open(stderr_file.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  if (fd_out < 0 || fd_err < 0) {
+    if (fd_out >= 0) ::close(fd_out);
+    if (fd_err >= 0) ::close(fd_err);
+    throw std::runtime_error("Failed to create redirected stdout/stderr files for CLI");
+  }
+
+  const std::filesystem::path exe = cli_path();
+  std::vector<std::string> arg_storage;
+  arg_storage.reserve(args.size() + 1);
+  arg_storage.push_back(exe.string());
+  for (const auto& a : args) {
+    arg_storage.push_back(a);
+  }
+  std::vector<char*> argv;
+  argv.reserve(arg_storage.size() + 1);
+  for (auto& s : arg_storage) {
+    argv.push_back(s.data());
+  }
+  argv.push_back(nullptr);
+
+  const char* const exe_cstr = arg_storage[0].c_str();
+  char* const* const argv_ptr = argv.data();
+
+  std::fflush(nullptr);
+  const pid_t pid = ::fork();
+  if (pid < 0) {
+    ::close(fd_out);
+    ::close(fd_err);
+    throw std::runtime_error(std::string("fork failed for ") + exe.string() + ": " +
+                             std::strerror(errno));
+  }
+  if (pid == 0) {
+    if (fd_out != STDOUT_FILENO && ::dup2(fd_out, STDOUT_FILENO) < 0) {
+      std::_Exit(126);
+    }
+    if (fd_err != STDERR_FILENO && ::dup2(fd_err, STDERR_FILENO) < 0) {
+      std::_Exit(126);
+    }
+    if (fd_out != STDOUT_FILENO && fd_out != STDERR_FILENO) ::close(fd_out);
+    if (fd_err != STDOUT_FILENO && fd_err != STDERR_FILENO) ::close(fd_err);
+    ::execv(exe_cstr, argv_ptr);
+    std::_Exit(127);
+  }
+
+  ::close(fd_out);
+  ::close(fd_err);
+
+  int status = 0;
+  pid_t rc = -1;
+  do {
+    rc = ::waitpid(pid, &status, 0);
+  } while (rc < 0 && errno == EINTR);
+  if (rc < 0) {
+    throw std::runtime_error(std::string("waitpid failed for ") + exe.string() + ": " +
+                             std::strerror(errno));
+  }
+
+  CliRunResult res;
+  if (WIFEXITED(status)) {
+    res.exit_code = WEXITSTATUS(status);
+  } else if (WIFSIGNALED(status)) {
+    res.exit_code = 128 + WTERMSIG(status);
+  } else {
+    res.exit_code = -1;
+  }
   res.stdout_text = read_text_file(stdout_file);
   res.stderr_text = read_text_file(stderr_file);
   return res;

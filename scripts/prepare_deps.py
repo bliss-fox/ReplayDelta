@@ -1,4 +1,6 @@
 """Prepare and SHA-256 verify locked C++ dependencies. Python standard library only."""
+from __future__ import annotations
+
 import argparse
 import hashlib
 import io

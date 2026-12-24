@@ -1,5 +1,6 @@
 #include "process_runner.hpp"
 
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -8,12 +9,28 @@
 #endif
 #include <windows.h>
 #include <shellapi.h>
+#else
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
+#endif
 
+#include <cstdint>
 #include <limits>
 #include <sstream>
+#include <system_error>
 #include <utility>
 
 namespace replaydelta::cli {
+
+#ifdef _WIN32
 namespace {
 
 std::string format_win32_error(DWORD err_code) {
@@ -118,15 +135,17 @@ std::string PathToUtf8(const std::filesystem::path& path) {
   return path.string();
 }
 
-std::vector<std::string> GetCommandLineArgsUtf8() {
+std::vector<std::string> GetCommandLineArgsUtf8(int argc, char** argv) {
+  (void)argc;
+  (void)argv;
   std::vector<std::string> args;
-  int argc = 0;
-  LPWSTR* argv_w = CommandLineToArgvW(GetCommandLineW(), &argc);
+  int wargc = 0;
+  LPWSTR* argv_w = CommandLineToArgvW(GetCommandLineW(), &wargc);
   if (argv_w == nullptr) {
     return args;
   }
-  args.reserve(static_cast<size_t>(argc > 0 ? argc : 0));
-  for (int i = 0; i < argc; ++i) {
+  args.reserve(static_cast<size_t>(wargc > 0 ? wargc : 0));
+  for (int i = 0; i < wargc; ++i) {
     std::string err;
     auto utf8 = WideToUtf8(argv_w[i], err);
     args.push_back(utf8.has_value() ? std::move(*utf8) : std::string{});
@@ -267,5 +286,128 @@ ProcessRunResult RunSelfSubprocess(const std::vector<std::string>& utf8_args) {
   result.exit_code = static_cast<int>(raw_exit_code);
   return result;
 }
+
+#else // POSIX (Linux / macOS)
+
+void InitializeUtf8Console() {}
+
+std::filesystem::path PathFromUtf8(std::string_view utf8) {
+  return std::filesystem::path(std::string(utf8));
+}
+
+std::string PathToUtf8(const std::filesystem::path& path) {
+  return path.string();
+}
+
+std::vector<std::string> GetCommandLineArgsUtf8(int argc, char** argv) {
+  std::vector<std::string> args;
+  if (argc > 0 && argv != nullptr) {
+    args.reserve(static_cast<size_t>(argc));
+    for (int i = 0; i < argc; ++i) {
+      args.emplace_back(argv[i] != nullptr ? argv[i] : "");
+    }
+  }
+  return args;
+}
+
+std::optional<std::filesystem::path> CurrentExecutablePath(std::string& error) {
+#if defined(__APPLE__)
+  uint32_t size = 0;
+  (void)_NSGetExecutablePath(nullptr, &size);
+  if (size == 0) {
+    error = "_NSGetExecutablePath returned zero buffer size";
+    return std::nullopt;
+  }
+  std::string buf(size, '\0');
+  if (_NSGetExecutablePath(buf.data(), &size) != 0) {
+    error = "_NSGetExecutablePath failed";
+    return std::nullopt;
+  }
+  const std::filesystem::path raw_p(buf.c_str());
+  std::error_code ec;
+  const std::filesystem::path canon = std::filesystem::weakly_canonical(raw_p, ec);
+  return ec ? raw_p : canon;
+#else
+  std::vector<char> buf(4096, '\0');
+  for (;;) {
+    const ssize_t len = ::readlink("/proc/self/exe", buf.data(), buf.size() - 1);
+    if (len < 0) {
+      error = std::string("readlink(/proc/self/exe) failed: ") + std::strerror(errno);
+      return std::nullopt;
+    }
+    if (static_cast<size_t>(len) < buf.size() - 1) {
+      buf[static_cast<size_t>(len)] = '\0';
+      return std::filesystem::path(buf.data());
+    }
+    if (buf.size() >= 65536) {
+      error = "Executable path exceeds 65536 bytes";
+      return std::nullopt;
+    }
+    buf.resize(buf.size() * 2, '\0');
+  }
+#endif
+}
+
+ProcessRunResult RunSelfSubprocess(const std::vector<std::string>& utf8_args) {
+  ProcessRunResult result;
+
+  std::string err;
+  const auto exe_path = CurrentExecutablePath(err);
+  if (!exe_path.has_value()) {
+    result.error_message = err;
+    return result;
+  }
+
+  std::vector<std::string> arg_storage;
+  arg_storage.reserve(utf8_args.size() + 1);
+  arg_storage.push_back(exe_path->string());
+  for (const auto& a : utf8_args) {
+    arg_storage.push_back(a);
+  }
+  std::vector<char*> argv;
+  argv.reserve(arg_storage.size() + 1);
+  for (auto& s : arg_storage) {
+    argv.push_back(s.data());
+  }
+  argv.push_back(nullptr);
+
+  const char* const exe_cstr = arg_storage[0].c_str();
+  char* const* const argv_ptr = argv.data();
+
+  // Flush stdio buffers before fork() so buffered output is never duplicated by child.
+  std::fflush(nullptr);
+
+  const pid_t pid = ::fork();
+  if (pid < 0) {
+    result.error_message = std::string("fork failed: ") + std::strerror(errno);
+    return result;
+  }
+  if (pid == 0) {
+    ::execv(exe_cstr, argv_ptr);
+    std::_Exit(127);
+  }
+
+  result.launched = true;
+  int status = 0;
+  pid_t rc = -1;
+  do {
+    rc = ::waitpid(pid, &status, 0);
+  } while (rc < 0 && errno == EINTR);
+
+  if (rc < 0) {
+    result.error_message = std::string("waitpid failed: ") + std::strerror(errno);
+    return result;
+  }
+  if (WIFEXITED(status)) {
+    result.exit_code = WEXITSTATUS(status);
+  } else if (WIFSIGNALED(status)) {
+    result.exit_code = 128 + WTERMSIG(status);
+  } else {
+    result.exit_code = -1;
+  }
+  return result;
+}
+
+#endif
 
 } // namespace replaydelta::cli

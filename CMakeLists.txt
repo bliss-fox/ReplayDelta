@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
-project(ReplayDelta VERSION 0.4.0 LANGUAGES C CXX)
+project(ReplayDelta VERSION 0.5.0 LANGUAGES C CXX)
+
+find_package(Threads REQUIRED)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -81,6 +83,10 @@ add_library(sqlite3_amalgamation STATIC
 )
 target_include_directories(sqlite3_amalgamation SYSTEM PUBLIC
   "${REPLAYDELTA_DEPS_DIR}/sqlite3"
+)
+target_link_libraries(sqlite3_amalgamation PUBLIC
+  Threads::Threads
+  ${CMAKE_DL_LIBS}
 )
 target_compile_definitions(sqlite3_amalgamation PRIVATE
   SQLITE_THREADSAFE=1
@@ -176,6 +182,10 @@ if(MSVC)
   set_source_files_properties(src/adapters/orderbook/src/liquibook_adapter.cpp PROPERTIES
     COMPILE_OPTIONS "/wd4834"
   )
+else()
+  set_source_files_properties(src/adapters/orderbook/src/liquibook_adapter.cpp PROPERTIES
+    COMPILE_OPTIONS "-Wno-unused-result"
+  )
 endif()
 replaydelta_apply_strict_flags(replaydelta_orderbook)
 
@@ -270,6 +280,7 @@ add_executable(replaydelta_tests
   tests/test_phase4a_genesis_world_import.cpp
   tests/test_phase4b_tracedesk_export_and_package.cpp
   tests/test_phase4c_dual_path_bench.cpp
+  tests/test_phase5_portability.cpp
 )
 target_include_directories(replaydelta_tests PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/tests"
@@ -305,4 +316,5 @@ add_test(NAME replaydelta.phase3b COMMAND replaydelta_tests "[phase3b]")
 add_test(NAME replaydelta.phase4a COMMAND replaydelta_tests "[phase4a]")
 add_test(NAME replaydelta.phase4b COMMAND replaydelta_tests "[phase4b]")
 add_test(NAME replaydelta.phase4c COMMAND replaydelta_tests "[phase4c]")
+add_test(NAME replaydelta.phase5 COMMAND replaydelta_tests "[phase5]")
 add_test(NAME replaydelta.all COMMAND replaydelta_tests)

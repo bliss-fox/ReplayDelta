@@ -2,6 +2,7 @@
 
 #include "replaydelta/protocols/tracedesk/evidence_bundle.hpp"
 
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>

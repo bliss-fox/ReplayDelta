@@ -980,10 +980,10 @@ int handle_pipeline(const std::vector<std::string>& args) {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
   InitializeUtf8Console();
 
-  const std::vector<std::string> args = GetCommandLineArgsUtf8();
+  const std::vector<std::string> args = GetCommandLineArgsUtf8(argc, argv);
   if (args.size() < 2) {
     print_top_usage(std::cerr);
     return 2;

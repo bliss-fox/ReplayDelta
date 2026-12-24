@@ -1,0 +1,155 @@
+name: ReplayDelta Cross-Platform CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  hygiene:
+    name: Hygiene & Experiments Immutability
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check whitespace and conflict markers
+        run: git diff --check "$(git hash-object -t tree /dev/null)" HEAD
+
+      - name: Verify experiments tree immutability
+        run: |
+          EXPECTED="b8bb0c7bd52ce7178407a791972c55c4c3d77548"
+          ACTUAL="$(git rev-parse HEAD:experiments)"
+          echo "HEAD:experiments = ${ACTUAL}"
+          if [[ "${ACTUAL}" != "${EXPECTED}" ]]; then
+            echo "ERROR: experiments/ tree changed (expected ${EXPECTED}, got ${ACTUAL})" >&2
+            exit 1
+          fi
+
+      - name: Verify CMakePresets.json and lock.json syntax
+        run: |
+          python3 -c "import json; json.load(open('CMakePresets.json', encoding='utf-8')); json.load(open('third_party/lock.json', encoding='utf-8')); print('JSON OK')"
+
+  windows-msvc:
+    name: Windows x64 MSVC (${{ matrix.generator }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        generator: [ Ninja, VS2022 ]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Download & SHA-256 verify locked dependencies
+        shell: pwsh
+        run: python scripts/prepare_deps.py --download --out-dir third_party/deps
+
+      - name: Configure, Build (/W4 /WX), and Run All CTests
+        shell: pwsh
+        run: |
+          $buildDir = "build/ci-win-$('${{ matrix.generator }}'.ToLower())"
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 `
+            -Config Release `
+            -Generator ${{ matrix.generator }} `
+            -DepsDir third_party/deps `
+            -BuildDir $buildDir `
+            -Build -Test
+
+      - name: End-to-End CLI Smoke (Genesis Import + Bench)
+        shell: pwsh
+        run: |
+          $buildDir = "build/ci-win-$('${{ matrix.generator }}'.ToLower())"
+          $exe = if ('${{ matrix.generator }}' -eq 'VS2022') { "$buildDir/Release/replaydelta.exe" } else { "$buildDir/replaydelta.exe" }
+          & $exe genesis-import --world cases/phase4_interop/genesis_plate_pivot_isolated/genesis_world_run.json --baseline-rev 1 --candidate-rev 2 --expected-varied pivot_x_mm --out-dir build/ci-e2e/plate_case
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $exe genesis-audit --case build/ci-e2e/plate_case/case.json --out-dir build/ci-e2e/plate_audit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $exe bench --orders 500 --warmup 50 --memory-only --out-dir build/ci-e2e/bench
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  linux:
+    name: Ubuntu x64 (${{ matrix.compiler }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - compiler: gcc
+            cc: gcc
+            cxx: g++
+          - compiler: clang
+            cc: clang
+            cxx: clang++
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Ninja and toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake ${{ matrix.compiler == 'clang' && 'clang' || 'g++' }}
+
+      - name: Download & SHA-256 verify locked dependencies
+        run: python3 scripts/prepare_deps.py --download --out-dir third_party/deps
+
+      - name: Configure, Build (-Wall -Wextra -Werror), and Run All CTests
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          chmod +x scripts/build.sh
+          ./scripts/build.sh --config Release --deps-dir third_party/deps --build-dir "build/ci-linux-${{ matrix.compiler }}" --build --test
+
+      - name: End-to-End CLI Smoke (Genesis Import + Bench)
+        run: |
+          EXE="build/ci-linux-${{ matrix.compiler }}/replaydelta"
+          "$EXE" genesis-import --world cases/phase4_interop/genesis_plate_pivot_isolated/genesis_world_run.json --baseline-rev 1 --candidate-rev 2 --expected-varied pivot_x_mm --out-dir build/ci-e2e/plate_case
+          "$EXE" genesis-audit --case build/ci-e2e/plate_case/case.json --out-dir build/ci-e2e/plate_audit
+          "$EXE" bench --orders 500 --warmup 50 --memory-only --out-dir build/ci-e2e/bench
+
+  macos:
+    name: macOS AppleClang (Ninja Release)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install Ninja
+        run: brew install ninja
+
+      - name: Download & SHA-256 verify locked dependencies
+        run: python3 scripts/prepare_deps.py --download --out-dir third_party/deps
+
+      - name: Configure, Build (-Wall -Wextra -Werror), and Run All CTests
+        run: |
+          chmod +x scripts/build.sh
+          ./scripts/build.sh --config Release --deps-dir third_party/deps --build-dir build/ci-macos-clang --build --test
+
+      - name: End-to-End CLI Smoke (Genesis Import + Bench)
+        run: |
+          EXE="build/ci-macos-clang/replaydelta"
+          "$EXE" genesis-import --world cases/phase4_interop/genesis_plate_pivot_isolated/genesis_world_run.json --baseline-rev 1 --candidate-rev 2 --expected-varied pivot_x_mm --out-dir build/ci-e2e/plate_case
+          "$EXE" genesis-audit --case build/ci-e2e/plate_case/case.json --out-dir build/ci-e2e/plate_audit
+          "$EXE" bench --orders 500 --warmup 50 --memory-only --out-dir build/ci-e2e/bench
