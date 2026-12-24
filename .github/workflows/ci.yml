@@ -42,12 +42,18 @@ jobs:
           python3 -c "import json; json.load(open('CMakePresets.json', encoding='utf-8')); json.load(open('third_party/lock.json', encoding='utf-8')); print('JSON OK')"
 
   windows-msvc:
-    name: Windows x64 MSVC (${{ matrix.generator }})
-    runs-on: windows-latest
+    name: Windows x64 MSVC (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        generator: [ Ninja, VS2022 ]
+        include:
+          - label: Ninja / windows-latest
+            os: windows-latest
+            generator: Ninja
+          - label: VS2022 / windows-2022
+            os: windows-2022
+            generator: VS2022
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

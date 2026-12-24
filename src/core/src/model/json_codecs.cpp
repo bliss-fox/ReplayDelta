@@ -45,16 +45,6 @@ bool optional_string(const nlohmann::json& j,
   return true;
 }
 
-bool require_bool(const nlohmann::json& j, const char* key, bool& out, std::string& error) {
-  auto it = j.find(key);
-  if (it == j.end() || !it->is_boolean()) {
-    error = std::string("Missing or non-boolean field: ") + key;
-    return false;
-  }
-  out = it->get<bool>();
-  return true;
-}
-
 bool optional_bool(const nlohmann::json& j,
                    const char* key,
                    bool default_val,
