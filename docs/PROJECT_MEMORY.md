@@ -4,6 +4,21 @@
 
 这里保留会影响下一次实现选择的观察、取舍和重审条件。[四组实验](../experiments/README.md)各自独立。由实验推导的架构仍属[设计提案](design.md)，实施范围查当前交接。
 
+## 2026-12-24 · Phase 4（真实 Genesis 产物桥接、TraceDesk v0.2 导出与双路径性能基线）实证观察
+
+在 Phase 3 推送基线 [`f70ae8c`](https://github.com/bliss-fox/ReplayDelta/commit/f70ae8caf298ceb71628074a9c89c702f1412863) 上落地 Phase 4（4A/4B/4C/4D）后，新增以下关键实证与取舍记录：
+
+1. **真实 Genesis `world_release` 输出摄取必须保留无损定点展开与失败状态语义**
+   - **观察**：真实 `world_release.exe` 对 `plate.json` 输出科学计数法小数（如 `1.4210854715202004e-14`、`7.200000000000001e-17`），且在密度 `1e-12` 数值压力测试下退出码 `1`、`status="computation_failed"`、缺失 `absolute_error_rad_s2`。
+   - **取舍**：[genesis_world_importer.cpp](../src/adapters/genesis/src/genesis_world_importer.cpp) 通过确定性十进制展开将 IEEE-754 最短往返小数（至多 17 位有效数字）无损投影为 `ExactDecimal` 兼容定点串，并将非 `completed` / `!brep_valid` 记录忠实映射为 `StepEndMarker(Aborted)`，进入 `genesis-audit` 自动落入 `IncompleteEvidence`（退出码 `12`），绝不静默跳过失败或自动升格为 `LevelC`。
+
+2. **TraceDesk v0.2 原子导出与自包含案例包须保护五元组原件摘要**
+   - **取舍**：[tracedesk_exporter.cpp](../src/protocols/tracedesk/src/tracedesk_exporter.cpp) 导出前必先运行 `EvidenceBundleManager::Verify` 拦截 `TamperedEvidence`（退出码 `18`），失效包导出时强制置 `status="unverified"` 与 `ownerDecision=null` 且不产出 `decisions/` 文件（退出码 `17`）；`export-case` 对平坦相对路径的 `case.json` 逐字节原样复制以保住 `case_sha256`，仅在输入引用跨越父目录时重写路径并额外留存 `original_case.json`。
+
+3. **双路径性能基准实证“纯内存 vs 持久化”相差三个数量级，严禁混比**
+   - **观察**：在 Windows x64 MSVC 19.44 Release（24 核，`seed=20261224`）上实测 [dual_path_benchmark.cpp](../src/bench/src/dual_path_benchmark.cpp)：纯内存路径 `reference_book(FIFO)` `3.43M ops/s`（`P50 200ns`）、`reference_book(ProRata)` `1.39M ops/s`、`liquibook_v2` `1.76M ops/s`；可恢复单写者 SQLite `3.50.4` WAL `synchronous=FULL` 路径受逐事务落盘主导为 `1654.66 ops/s`（`P50 612.50us / P99 950.80us`）。
+   - **取舍**：在基准代码与报告内强制分离双路径并拦截任何 `CommandEndStatus::Aborted` 异常中止（防止错误规则策略名导致假高吞吐），落实 `docs/engineering-notes.md` 性能可比性原则。
+
 ## 2026-12-24 · Phase 3（Genesis 只读轨迹与 TraceDesk 证据包）克制落地与设计取舍
 
 在 Phase 2 推送基线 [`02e0589`](https://github.com/bliss-fox/ReplayDelta/commit/02e0589c10188abc9573c7793518472d6d936722) 上落地 Phase 3（`replaydelta_genesis` 与 `replaydelta_tracedesk`）后，保留以下核心克制边界与实现取舍：
