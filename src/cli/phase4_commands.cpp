@@ -145,12 +145,25 @@ int handle_genesis_import(const std::vector<std::string>& args) {
         return 2;
       }
       opts.requested_level = *ql;
+    } else if (args[i] == "--include-snapshots") {
+      opts.include_snapshots = true;
+    } else if (args[i] == "--checkpoint-ref" && i + 1 < args.size()) {
+      opts.checkpoint_ref = args[++i];
+    } else if (args[i] == "--checkpoint-time-us" && i + 1 < args.size()) {
+      uint64_t t_cp = 0;
+      if (!parse_u64_strict(args[++i], t_cp)) {
+        std::cerr << "Invalid --checkpoint-time-us value\n";
+        return 2;
+      }
+      opts.checkpoint_time_us = t_cp;
     } else if (args[i] == "--out-dir" && i + 1 < args.size()) {
       out_dir_arg = args[++i];
     } else if (args[i] == "--help" || args[i] == "-h") {
       std::cout << "Usage: replaydelta genesis-import (--world <run.json> | --baseline-world <a.json> --candidate-world <b.json>)\n"
                 << "         [--baseline-rev <N>=1] [--candidate-rev <N>=2] [--pinned <k1,k2,...>]\n"
-                << "         [--expected-varied <param>] [--level <LevelA|LevelB>] [--case-id <id>] --out-dir <dir>\n";
+                << "         [--expected-varied <param>] [--level <LevelA|LevelB|LevelC>]\n"
+                << "         [--include-snapshots] [--checkpoint-ref <id>] [--checkpoint-time-us <T>]\n"
+                << "         [--case-id <id>] --out-dir <dir>\n";
       return 0;
     } else {
       std::cerr << "Unknown genesis-import argument: " << args[i] << "\n";
@@ -191,7 +204,12 @@ int handle_genesis_import(const std::vector<std::string>& args) {
   std::cout << "[ReplayDelta genesis-import] case=" << PathToUtf8(res.case_json_path)
             << " baseline_status=" << res.baseline_status
             << " candidate_status=" << res.candidate_status
-            << " level=" << to_string(res.effective_qualification_level) << "\n";
+            << " level=" << to_string(res.effective_qualification_level);
+  if (opts.include_snapshots) {
+    std::cout << " snapshots_b=" << res.baseline_snapshots_imported
+              << " snapshots_c=" << res.candidate_snapshots_imported;
+  }
+  std::cout << "\n";
   return 0;
 }
 

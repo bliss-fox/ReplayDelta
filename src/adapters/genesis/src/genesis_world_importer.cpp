@@ -76,9 +76,15 @@ bool build_trace_jsonl_from_world_record(const nlohmann::json& rec,
                                          const std::string& run_label,
                                          const std::string& run_id,
                                          QualificationLevel level,
+                                         bool include_snapshots,
+                                         const std::string& checkpoint_ref,
+                                         std::optional<uint64_t> slice_from_time_us,
+                                         std::optional<uint64_t> header_checkpoint_time_us,
                                          std::string& out_status,
+                                         size_t& out_snapshots_emitted,
                                          std::string& out_jsonl,
                                          std::string& error) {
+  out_snapshots_emitted = 0;
   try {
     const uint64_t rev = rec.at("revision").get<uint64_t>();
     out_status = rec.at("status").get<std::string>();
@@ -159,7 +165,7 @@ bool build_trace_jsonl_from_world_record(const nlohmann::json& rec,
       }
     }
 
-    const nlohmann::json header{
+    nlohmann::json header{
         {"record_type", "RunHeader"},
         {"schema_version", std::string(kGenesisTraceSchemaVersion)},
         {"qualification_level", std::string(to_string(level))},
@@ -169,6 +175,12 @@ bool build_trace_jsonl_from_world_record(const nlohmann::json& rec,
         {"drive_profile", drive_profile},
         {"solver_settings", solver_settings},
         {"declared_parameters", std::move(params)}};
+    if (!checkpoint_ref.empty()) {
+      header["checkpoint_ref"] = checkpoint_ref;
+    }
+    if (header_checkpoint_time_us.has_value()) {
+      header["checkpoint_time_us"] = *header_checkpoint_time_us;
+    }
 
     const nlohmann::json ckey{
         {"session_id", "genesis-world"},
@@ -234,6 +246,98 @@ bool build_trace_jsonl_from_world_record(const nlohmann::json& rec,
                {"raw_locator", base_locator + ".status"}}
                .dump()
         << "\n";
+
+    // Opt-in Phase 6A multi-step Chrono snapshot ingestion (raw observables without fabricating tolerances).
+    if (include_snapshots && rec.contains("snapshots") && rec["snapshots"].is_array()) {
+      const auto& snaps = rec["snapshots"];
+      uint64_t next_step_pos = 2;
+      bool found_slice_start = !slice_from_time_us.has_value();
+
+      for (size_t idx = 0; idx < snaps.size(); ++idx) {
+        const auto& snap = snaps.at(idx);
+        const uint64_t t_us = snap.at("time_us").get<uint64_t>();
+        if (slice_from_time_us.has_value()) {
+          if (t_us < *slice_from_time_us) {
+            continue;
+          }
+          if (t_us == *slice_from_time_us) {
+            found_slice_start = true;
+          }
+        }
+        const uint64_t step_pos = next_step_pos++;
+        const std::string snap_loc = base_locator + ".snapshots[" + std::to_string(idx) + "]";
+
+        auto emit_snap_metric = [&](const std::string& mname,
+                                    const nlohmann::json& jval,
+                                    const std::string& unit,
+                                    const std::string& field_suffix) -> bool {
+          std::string dec;
+          if (!extract_decimal_field(jval, mname, dec, error)) {
+            return false;
+          }
+          oss << nlohmann::json{
+                     {"record_type", "TraceEvent"},
+                     {"step_pos", step_pos},
+                     {"time_us", t_us},
+                     {"causal_key", ckey},
+                     {"event_kind", "PhysicsMetricSample"},
+                     {"metric_name", mname},
+                     {"metric_value", dec},
+                     {"metric_unit", unit},
+                     {"raw_locator", snap_loc + "." + field_suffix}}
+                     .dump()
+              << "\n";
+          return true;
+        };
+
+        if (!emit_snap_metric("omega_rad_s", snap.at("omega_rad_s"), "rad/s", "omega_rad_s")) {
+          return false;
+        }
+        if (snap.contains("com_m") && snap["com_m"].is_array() && snap["com_m"].size() >= 2) {
+          if (!emit_snap_metric("com_x_m", snap["com_m"].at(0), "m", "com_m[0]") ||
+              !emit_snap_metric("com_y_m", snap["com_m"].at(1), "m", "com_m[1]")) {
+            return false;
+          }
+        }
+        if (snap.contains("velocity_m_s") && snap["velocity_m_s"].is_array() &&
+            snap["velocity_m_s"].size() >= 2) {
+          if (!emit_snap_metric("velocity_x_m_s", snap["velocity_m_s"].at(0), "m/s", "velocity_m_s[0]") ||
+              !emit_snap_metric("velocity_y_m_s", snap["velocity_m_s"].at(1), "m/s", "velocity_m_s[1]")) {
+            return false;
+          }
+        }
+        if (snap.contains("rotation_wxyz") && snap["rotation_wxyz"].is_array() &&
+            snap["rotation_wxyz"].size() >= 4) {
+          if (!emit_snap_metric("rotation_w", snap["rotation_wxyz"].at(0), "1", "rotation_wxyz[0]") ||
+              !emit_snap_metric("rotation_z", snap["rotation_wxyz"].at(3), "1", "rotation_wxyz[3]")) {
+            return false;
+          }
+        }
+
+        oss << nlohmann::json{
+                   {"record_type", "TraceEvent"},
+                   {"step_pos", step_pos},
+                   {"time_us", t_us},
+                   {"causal_key", ckey},
+                   {"event_kind", "StepEndMarker"},
+                   {"end_status", ok_complete ? "Completed" : "Aborted"},
+                   {"detail", "snapshot_time_us=" + std::to_string(t_us)},
+                   {"raw_locator", snap_loc + ".time_us"}}
+                   .dump()
+            << "\n";
+        ++out_snapshots_emitted;
+      }
+
+      if (slice_from_time_us.has_value() && !found_slice_start) {
+        error = "Checkpoint time_us=" + std::to_string(*slice_from_time_us) +
+                " not found in Genesis world record snapshots";
+        return false;
+      }
+    } else if (slice_from_time_us.has_value()) {
+      error = "Checkpoint time_us=" + std::to_string(*slice_from_time_us) +
+              " requested, but Genesis world record has no valid snapshots array";
+      return false;
+    }
 
     out_jsonl = oss.str();
     return true;
@@ -379,9 +483,13 @@ bool GenesisWorldImporter::ImportWorldRunPair(const std::filesystem::path& basel
                                               GenesisWorldImportResult& out_result,
                                               std::string& error) {
   if (options.requested_level == QualificationLevel::LevelC_CheckpointResume) {
-    error = "QualificationLevelUnsupported: Genesis world_release JSON runs from rest (t=0) and "
-            "cannot provide LevelC_CheckpointResume credentials";
-    return false;
+    if (!options.include_snapshots || options.checkpoint_ref.empty() ||
+        !options.checkpoint_time_us.has_value()) {
+      error = "QualificationLevelUnsupported: Genesis world_release JSON runs from rest (t=0) and "
+              "cannot provide LevelC_CheckpointResume credentials without explicit "
+              "--include-snapshots, --checkpoint-ref, and --checkpoint-time-us";
+      return false;
+    }
   }
 
   std::string base_raw;
@@ -430,14 +538,48 @@ bool GenesisWorldImporter::ImportWorldRunPair(const std::filesystem::path& basel
   std::string c_status;
   std::string b_jsonl;
   std::string c_jsonl;
+  size_t b_snaps_emitted = 0;
+  size_t c_snaps_emitted = 0;
+
+  // Verify checkpoint_time_us exists in baseline too when LevelC is requested.
+  if (options.requested_level == QualificationLevel::LevelC_CheckpointResume &&
+      options.checkpoint_time_us.has_value()) {
+    bool b_has_cp = false;
+    if (b_rec->contains("snapshots") && (*b_rec)["snapshots"].is_array()) {
+      for (const auto& s : (*b_rec)["snapshots"]) {
+        if (s.contains("time_us") && s["time_us"].is_number_unsigned() &&
+            s["time_us"].get<uint64_t>() == *options.checkpoint_time_us) {
+          b_has_cp = true;
+          break;
+        }
+      }
+    }
+    if (!b_has_cp) {
+      error = "Checkpoint time_us=" + std::to_string(*options.checkpoint_time_us) +
+              " not found in baseline Genesis world record snapshots";
+      return false;
+    }
+  }
+
+  const std::optional<uint64_t> cand_slice =
+      (options.requested_level == QualificationLevel::LevelC_CheckpointResume)
+          ? options.checkpoint_time_us
+          : std::nullopt;
+
   if (!build_trace_jsonl_from_world_record(
           *b_rec, b_src_label, b_run_label,
-          "baseline", options.requested_level, b_status, b_jsonl, error)) {
+          "baseline", options.requested_level,
+          options.include_snapshots, options.checkpoint_ref,
+          std::nullopt, std::nullopt,
+          b_status, b_snaps_emitted, b_jsonl, error)) {
     return false;
   }
   if (!build_trace_jsonl_from_world_record(
           *c_rec, c_src_label, c_run_label,
-          "candidate", options.requested_level, c_status, c_jsonl, error)) {
+          "candidate", options.requested_level,
+          options.include_snapshots, options.checkpoint_ref,
+          cand_slice, cand_slice,
+          c_status, c_snaps_emitted, c_jsonl, error)) {
     return false;
   }
 
@@ -493,6 +635,8 @@ bool GenesisWorldImporter::ImportWorldRunPair(const std::filesystem::path& basel
   out_result.baseline_status = b_status;
   out_result.candidate_status = c_status;
   out_result.effective_qualification_level = options.requested_level;
+  out_result.baseline_snapshots_imported = b_snaps_emitted;
+  out_result.candidate_snapshots_imported = c_snaps_emitted;
   return true;
 }
 

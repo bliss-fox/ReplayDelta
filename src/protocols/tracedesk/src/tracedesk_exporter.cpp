@@ -154,6 +154,84 @@ bool is_safe_identifier(std::string_view id) {
   return true;
 }
 
+bool is_valid_tracedesk_client_run_id(std::string_view id) {
+  return !id.empty() && id.size() <= 48 && is_safe_identifier(id);
+}
+
+bool is_lower_hex_sha256(std::string_view s) {
+  if (s.size() != 64) {
+    return false;
+  }
+  for (char c : s) {
+    const bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+    if (!ok) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool validate_tracedesk_client_run(const nlohmann::json& r, std::string& error) {
+  constexpr uint64_t kMaxJsSafeInt = 9007199254740991ULL; // Number.MAX_SAFE_INTEGER (2^53 - 1)
+  auto check_safe_nonneg_int = [&](const nlohmann::json& val, const char* field) -> bool {
+    if (val.is_number_unsigned()) {
+      if (val.get<uint64_t>() > kMaxJsSafeInt) {
+        error = std::string("TraceDesk client run field '") + field +
+                "' exceeds Number.MAX_SAFE_INTEGER (9007199254740991)";
+        return false;
+      }
+      return true;
+    }
+    if (val.is_number_integer()) {
+      const int64_t v = val.get<int64_t>();
+      if (v < 0 || static_cast<uint64_t>(v) > kMaxJsSafeInt) {
+        error = std::string("TraceDesk client run field '") + field +
+                "' out of JS safe non-negative integer range [0..9007199254740991]";
+        return false;
+      }
+      return true;
+    }
+    error = std::string("TraceDesk client run missing non-negative integer field: ") + field;
+    return false;
+  };
+
+  if (!r.is_object()) {
+    error = "TraceDesk client run observation must be a JSON object";
+    return false;
+  }
+  if (!r.contains("id") || !r["id"].is_string() ||
+      !is_valid_tracedesk_client_run_id(r["id"].get<std::string>())) {
+    error = "TraceDesk client run missing valid id ([A-Za-z0-9_-]{1,48})";
+    return false;
+  }
+  if (!r.contains("loaded") || !r["loaded"].is_string() ||
+      !is_lower_hex_sha256(r["loaded"].get<std::string>())) {
+    error = "TraceDesk client run missing valid 64-hex lowercase loaded SHA-256";
+    return false;
+  }
+  for (const char* field : {"rule", "input", "clock", "command", "kind"}) {
+    if (!r.contains(field) || !r[field].is_string()) {
+      error = std::string("TraceDesk client run missing string field: ") + field;
+      return false;
+    }
+  }
+  if (!r.contains("complete") || !r["complete"].is_boolean()) {
+    error = "TraceDesk client run missing boolean field: complete";
+    return false;
+  }
+  if (!r.contains("issued") || !check_safe_nonneg_int(r["issued"], "issued")) {
+    return false;
+  }
+  if (!r.contains("step")) {
+    error = "TraceDesk client run missing field: step";
+    return false;
+  }
+  if (!r["step"].is_null() && !check_safe_nonneg_int(r["step"], "step")) {
+    return false;
+  }
+  return true;
+}
+
 std::string map_review_status(const EvidenceBundle& bundle,
                               const BundleVerificationResult& vr,
                               nlohmann::json& out_missing,
@@ -235,6 +313,34 @@ bool TraceDeskExporter::ExportReviewContract(const EvidenceBundle& bundle,
   if (out_result.verification.status == BundleValidityStatus::TamperedEvidence) {
     error = "Refusing to export TamperedEvidence bundle to TraceDesk review contract";
     return false;
+  }
+
+  // Preflight optional TraceDesk client Genesis/runs.json projection BEFORE writing any files!
+  std::optional<nlohmann::json> prepared_runs_manifest;
+  if (options.emit_client_runs_json) {
+    std::string report_raw;
+    if (!read_bytes(report_json_path, report_raw, error)) {
+      return false;
+    }
+    try {
+      const nlohmann::json rj = nlohmann::json::parse(report_raw);
+      if (rj.is_object() && rj.contains("tracedesk_observations") &&
+          rj["tracedesk_observations"].is_array() && !rj["tracedesk_observations"].empty()) {
+        for (const auto& obs : rj["tracedesk_observations"]) {
+          if (!validate_tracedesk_client_run(obs, error)) {
+            return false;
+          }
+        }
+        prepared_runs_manifest = nlohmann::json{
+            {"schema", 1},
+            {"closed", true},
+            {"runs", rj["tracedesk_observations"]}};
+      }
+    } catch (const std::exception& ex) {
+      error = std::string("Failed reading report JSON for TraceDesk client runs.json projection: ") +
+              ex.what();
+      return false;
+    }
   }
 
   if (!ensure_dirs(out_dir, error)) {
@@ -377,6 +483,15 @@ bool TraceDeskExporter::ExportReviewContract(const EvidenceBundle& bundle,
     return false;
   }
 
+  // 5b. Genesis/runs.json (strictly compatible with TraceDesk client/src/core/domain.ts:decode())
+  if (prepared_runs_manifest.has_value()) {
+    const std::filesystem::path runs_json_path = out_dir / "Genesis" / "runs.json";
+    if (!atomic_write_text(runs_json_path, prepared_runs_manifest->dump(2) + "\n", error)) {
+      return false;
+    }
+    out_result.client_runs_json_path = runs_json_path;
+  }
+
   // 6. decisions/decision-1.json ONLY when a valid human_engineer signoff exists.
   const std::filesystem::path dec_path = decisions_dir / "decision-1.json";
   if (has_valid_human_decision) {
@@ -441,9 +556,10 @@ bool TraceDeskExporter::ExportStandaloneCasePackage(
   out_result.case_id = cj.value("case_id", std::string{"unknown_case"});
 
   const std::filesystem::path src_base = case_path.parent_path();
-  bool is_genesis = (out_result.case_schema_version == "rd.genesis.case.v1");
-  bool is_orderbook = (out_result.case_schema_version == "rd.case.v1");
-  if (!is_genesis && !is_orderbook) {
+  const bool is_genesis = (out_result.case_schema_version == "rd.genesis.case.v1");
+  const bool is_timing = (out_result.case_schema_version == "rd.timing.case.v1");
+  const bool is_orderbook = (out_result.case_schema_version == "rd.case.v1");
+  if (!is_genesis && !is_timing && !is_orderbook) {
     error = "Unsupported case schema_version for export-case: " + out_result.case_schema_version;
     return false;
   }
@@ -564,7 +680,9 @@ bool TraceDeskExporter::ExportStandaloneCasePackage(
         {"report.json", "report_json"},
         {"report.md", "report_md"},
         {"genesis_report.json", "genesis_report_json"},
-        {"genesis_report.md", "genesis_report_md"}};
+        {"genesis_report.md", "genesis_report_md"},
+        {"timing_report.json", "timing_report_json"},
+        {"timing_report.md", "timing_report_md"}};
     for (const auto& [fname, role] : known_reports) {
       const std::filesystem::path p = *report_dir / fname;
       std::error_code ec;
@@ -594,12 +712,16 @@ bool TraceDeskExporter::ExportStandaloneCasePackage(
   rerun << "\n## 一键重跑命令\n\n```powershell\n";
   if (is_genesis) {
     rerun << "replaydelta genesis-audit --case case.json --out-dir rerun_out\n";
+  } else if (is_timing) {
+    rerun << "replaydelta timing-audit --case case.json --out-dir rerun_out\n";
   } else {
     rerun << "replaydelta pipeline --case case.json --out-dir rerun_out\n";
   }
   if (bundle_path.has_value()) {
     const std::string verify_case = out_result.case_json_rewritten ? "original_case.json" : "case.json";
-    const std::string verify_rep = is_genesis ? "evidence/genesis_report.json" : "evidence/report.json";
+    const std::string verify_rep = is_genesis
+                                       ? "evidence/genesis_report.json"
+                                       : (is_timing ? "evidence/timing_report.json" : "evidence/report.json");
     rerun << "replaydelta bundle-verify --bundle evidence/bundle.json --case " << verify_case
           << " --report " << verify_rep << " --out-dir verify_out\n";
   }

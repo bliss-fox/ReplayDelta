@@ -1,0 +1,9 @@
+{
+  "schema_version": "rd.timing.case.v1",
+  "case_id": "timing_ok_energy_exceeded",
+  "description": "Converse counterexample from control-timing.md: discrete timing is compliant (step=17), but work-energy residual r_E=0.30 J exceeds budget 0.05 J. Clean timing MUST NOT mask energy violation.",
+  "required_qualification_level": "LevelB_FullInitialRerun",
+  "matcher_key": "command",
+  "baseline_trace_path": "baseline_trace.jsonl",
+  "candidate_trace_path": "candidate_trace.jsonl"
+}

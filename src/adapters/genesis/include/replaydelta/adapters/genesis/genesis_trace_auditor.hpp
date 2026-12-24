@@ -81,11 +81,13 @@ struct GenesisRunHeader {
   std::string drive_profile;
   std::string solver_settings;
   std::string checkpoint_ref; // Required credential for LevelC_CheckpointResume
+  std::optional<uint64_t> checkpoint_time_us; // Optional resume boundary timestamp for LevelC suffix traces
   std::map<std::string, GenesisMeasuredQuantity> declared_parameters;
 };
 
 struct GenesisTraceEvent {
   uint64_t step_pos{0};
+  std::optional<uint64_t> time_us; // Optional physical simulation timestamp (microseconds)
   GenesisCausalKey causal_key;
   GenesisEventKind event_kind{GenesisEventKind::StepEndMarker};
   std::string metric_name;
@@ -154,6 +156,34 @@ struct GenesisMetricComparison {
   bool candidate_within_tolerance{false};
 };
 
+struct GenesisStepDiff {
+  uint64_t step_pos{0};
+  std::optional<uint64_t> time_us;
+  std::string diff_kind; // "TimestampMismatch" | "MetricValueDiff" | "MetricPresenceDiff" | "CheckpointBoundaryMismatch"
+  std::string metric_name;
+  std::string unit;
+  std::string baseline_value;
+  std::string candidate_value;
+  std::string delta_candidate_minus_baseline;
+  std::string baseline_locator;
+  std::string candidate_locator;
+};
+
+struct GenesisTrajectorySummary {
+  bool has_trajectory{false};
+  size_t total_steps_baseline{0};
+  size_t total_steps_candidate{0};
+  size_t common_steps_compared{0};
+  bool has_checkpoint_boundary{false};
+  std::optional<uint64_t> checkpoint_time_us;
+  bool checkpoint_boundary_matched{false};
+  size_t chunk_size{16};
+  size_t total_chunks{0};
+  size_t identical_prefix_chunks{0};
+  size_t divergent_step_count{0};
+  std::optional<GenesisStepDiff> first_divergent_step;
+};
+
 struct GenesisAuditReport {
   std::string schema_version{std::string(kGenesisReportSchemaVersion)};
   std::string case_id;
@@ -179,6 +209,7 @@ struct GenesisAuditReport {
 
   std::vector<GenesisFinding> findings;
   std::vector<GenesisMetricComparison> metric_comparisons;
+  GenesisTrajectorySummary trajectory_summary;
   std::string authority_boundary_note;
   std::string recommended_next_experiment;
 };

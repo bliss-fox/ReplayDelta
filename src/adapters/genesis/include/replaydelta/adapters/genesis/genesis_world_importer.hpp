@@ -19,6 +19,11 @@ struct GenesisWorldImportOptions {
   // If empty, defaults to {"mass_kg", "density_kg_m3", "thickness_mm", "step_us", "steps"}.
   std::vector<std::string> pinned_parameters;
   std::string expected_varied_parameter;
+  // Opt-in Phase 6A multi-step Chrono snapshot ingestion (preserves Phase 4A default behavior).
+  bool include_snapshots{false};
+  // Required together with include_snapshots when requested_level == LevelC_CheckpointResume.
+  std::string checkpoint_ref;
+  std::optional<uint64_t> checkpoint_time_us;
 };
 
 struct GenesisWorldImportResult {
@@ -30,6 +35,8 @@ struct GenesisWorldImportResult {
   std::string baseline_status;
   std::string candidate_status;
   QualificationLevel effective_qualification_level{QualificationLevel::LevelA_ReadOnlyTraceAudit};
+  size_t baseline_snapshots_imported{0};
+  size_t candidate_snapshots_imported{0};
 };
 
 // Read-only importer projecting authentic Genesis `world_release.exe` JSON output into

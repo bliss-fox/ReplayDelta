@@ -237,6 +237,7 @@ add_library(replaydelta_genesis STATIC
   src/adapters/genesis/src/exact_decimal.cpp
   src/adapters/genesis/src/genesis_trace_auditor.cpp
   src/adapters/genesis/src/genesis_world_importer.cpp
+  src/adapters/genesis/src/control_timing_auditor.cpp
 )
 target_include_directories(replaydelta_genesis PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src/adapters/genesis/include"
@@ -279,6 +280,7 @@ add_executable(replaydelta_cli
   src/cli/phase2_commands.cpp
   src/cli/phase3_commands.cpp
   src/cli/phase4_commands.cpp
+  src/cli/phase6_commands.cpp
   src/cli/main.cpp
 )
 set_target_properties(replaydelta_cli PROPERTIES OUTPUT_NAME "replaydelta")
@@ -308,6 +310,9 @@ add_executable(replaydelta_tests
   tests/test_phase4b_tracedesk_export_and_package.cpp
   tests/test_phase4c_dual_path_bench.cpp
   tests/test_phase5_portability.cpp
+  tests/test_phase6a_genesis_trajectory.cpp
+  tests/test_phase6b_control_timing.cpp
+  tests/test_phase6c_tracedesk_interop_and_pipeline.cpp
 )
 target_include_directories(replaydelta_tests PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/tests"
@@ -344,4 +349,7 @@ add_test(NAME replaydelta.phase4a COMMAND replaydelta_tests "[phase4a]")
 add_test(NAME replaydelta.phase4b COMMAND replaydelta_tests "[phase4b]")
 add_test(NAME replaydelta.phase4c COMMAND replaydelta_tests "[phase4c]")
 add_test(NAME replaydelta.phase5 COMMAND replaydelta_tests "[phase5]")
+add_test(NAME replaydelta.phase6a COMMAND replaydelta_tests "[phase6a]")
+add_test(NAME replaydelta.phase6b COMMAND replaydelta_tests "[phase6b]")
+add_test(NAME replaydelta.phase6c COMMAND replaydelta_tests "[phase6c]")
 add_test(NAME replaydelta.all COMMAND replaydelta_tests)

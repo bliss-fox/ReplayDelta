@@ -15,6 +15,7 @@ struct TraceDeskExportOptions {
   std::string run_id{"run-1"};
   std::string review_id{"review-1"};
   std::string matcher_key{"command"}; // Strictly "command" or "command+step"
+  bool emit_client_runs_json{true};   // Emit TraceDesk client domain.ts:decode()-compatible Genesis/runs.json when report has tracedesk_observations
   std::optional<ConditionSnapshot> new_conditions;
 };
 
@@ -26,6 +27,7 @@ struct TraceDeskExportResult {
   std::filesystem::path review_json_path;
   std::optional<std::filesystem::path> decision_json_path;
   std::filesystem::path matcher_json_path;
+  std::optional<std::filesystem::path> client_runs_json_path;
 };
 
 struct CasePackageFileEntry {

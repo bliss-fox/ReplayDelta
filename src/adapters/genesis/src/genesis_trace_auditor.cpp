@@ -36,11 +36,20 @@ Causal4DKey make_4d_key(const GenesisCausalKey& k) {
   return Causal4DKey{k.session_id, k.run_id, k.revision, k.generation};
 }
 
+struct SideStepSnapshot {
+  uint64_t step_pos{0};
+  std::optional<uint64_t> time_us;
+  std::map<std::string, GenesisTraceEvent> metrics;
+  std::string locator;
+};
+
 struct SideAuditOutcome {
   size_t late_discarded_count{0};
   size_t stale_writeback_violations{0};
   size_t missing_evidence_count{0};
   std::map<std::string, GenesisTraceEvent> final_metrics; // metric_name -> latest sample
+  std::map<uint64_t, SideStepSnapshot> step_snapshots;
+  std::vector<GenesisTraceEvent> all_metric_events; // every PhysicsMetricSample in arrival order
   std::vector<GenesisFinding> findings;
 };
 
@@ -151,7 +160,19 @@ SideAuditOutcome audit_single_side_trace(const std::string& side_label,
       }
     } else if (ev.event_kind == GenesisEventKind::PhysicsMetricSample) {
       if (!ev.metric_name.empty()) {
-        out.final_metrics[ev.metric_name] = ev;
+        out.all_metric_events.push_back(ev);
+        auto& snap = out.step_snapshots[ev.step_pos];
+        snap.step_pos = ev.step_pos;
+        if (ev.time_us.has_value()) {
+          snap.time_us = ev.time_us;
+        }
+        if (snap.locator.empty()) {
+          snap.locator = ev.raw_locator;
+        }
+        snap.metrics[ev.metric_name] = ev;
+        if (!ev.target_value.empty() || !ev.tolerance_abs.empty()) {
+          out.final_metrics[ev.metric_name] = ev;
+        }
       }
     } else if (ev.event_kind == GenesisEventKind::StepEndMarker) {
       if (ev.end_status == GenesisEndStatus::Completed) {
@@ -393,6 +414,9 @@ bool GenesisTraceAuditor::LoadTraceJsonl(const std::filesystem::path& trace_path
         out_trace.header.drive_profile = j.value("drive_profile", std::string{});
         out_trace.header.solver_settings = j.value("solver_settings", std::string{});
         out_trace.header.checkpoint_ref = j.value("checkpoint_ref", std::string{});
+        if (j.contains("checkpoint_time_us") && !j["checkpoint_time_us"].is_null()) {
+          out_trace.header.checkpoint_time_us = j.at("checkpoint_time_us").get<uint64_t>();
+        }
         if (j.contains("declared_parameters") && j["declared_parameters"].is_object()) {
           for (const auto& [pname, qj] : j["declared_parameters"].items()) {
             GenesisMeasuredQuantity mq;
@@ -409,6 +433,9 @@ bool GenesisTraceAuditor::LoadTraceJsonl(const std::filesystem::path& trace_path
       } else if (rtype == "TraceEvent") {
         GenesisTraceEvent ev;
         ev.step_pos = j.at("step_pos").get<uint64_t>();
+        if (j.contains("time_us") && !j["time_us"].is_null()) {
+          ev.time_us = j.at("time_us").get<uint64_t>();
+        }
         const auto& ck = j.at("causal_key");
         ev.causal_key.session_id = ck.at("session_id").get<std::string>();
         ev.causal_key.run_id = ck.at("run_id").get<std::string>();
@@ -751,30 +778,37 @@ bool GenesisTraceAuditor::AuditJointControlExperiment(const GenesisAuditCase& au
       out_report.exit_code = genesis_verdict_exit_code(out_report.verdict);
       return false;
     }
-    const auto b_val = ExactDecimal::Parse(b_ev.metric_value);
-    const auto c_val = ExactDecimal::Parse(c_ev.metric_value);
-    const auto target = ExactDecimal::Parse(b_ev.target_value);
-    const auto tol = ExactDecimal::Parse(b_ev.tolerance_abs);
+    if (b_ev.tolerance_abs.empty() || b_ev.target_value.empty() ||
+        c_ev.tolerance_abs.empty() || c_ev.target_value.empty()) {
+      preflight_error = "Incomplete target_value or tolerance_abs on Genesis metric '" + mname + "'";
+      out_report.verdict = GenesisAuditVerdict::PreflightError;
+      out_report.exit_code = genesis_verdict_exit_code(out_report.verdict);
+      return false;
+    }
+    const auto b_val = ExactDecimal::DecimalNormalize(b_ev.metric_value);
+    const auto c_val = ExactDecimal::DecimalNormalize(c_ev.metric_value);
+    const auto target = ExactDecimal::DecimalNormalize(b_ev.target_value);
+    const auto tol = ExactDecimal::DecimalNormalize(b_ev.tolerance_abs);
     if (!b_val.has_value() || !c_val.has_value() || !target.has_value() || !tol.has_value() ||
-        tol->IsNegative()) {
+        (!tol->empty() && tol->front() == '-')) {
       preflight_error = "Invalid exact decimal value/target/tolerance on metric '" + mname + "'";
       out_report.verdict = GenesisAuditVerdict::PreflightError;
       out_report.exit_code = genesis_verdict_exit_code(out_report.verdict);
       return false;
     }
 
-    const auto b_err = ExactDecimal::AbsDiff(*b_val, *target);
-    const auto c_err = ExactDecimal::AbsDiff(*c_val, *target);
-    const auto delta = ExactDecimal::Subtract(*c_val, *b_val);
+    const auto b_err = ExactDecimal::DecimalAbsDiff(*b_val, *target);
+    const auto c_err = ExactDecimal::DecimalAbsDiff(*c_val, *target);
+    const auto delta = ExactDecimal::DecimalSubtract(*c_val, *b_val);
     if (!b_err.has_value() || !c_err.has_value() || !delta.has_value()) {
-      preflight_error = "Decimal overflow computing metric diff for '" + mname + "'";
+      preflight_error = "Decimal arithmetic failed computing metric diff for '" + mname + "'";
       out_report.verdict = GenesisAuditVerdict::PreflightError;
       out_report.exit_code = genesis_verdict_exit_code(out_report.verdict);
       return false;
     }
 
-    const auto b_cmp = ExactDecimal::Compare(*b_err, *tol);
-    const auto c_cmp = ExactDecimal::Compare(*c_err, *tol);
+    const auto b_cmp = ExactDecimal::DecimalCompare(*b_err, *tol);
+    const auto c_cmp = ExactDecimal::DecimalCompare(*c_err, *tol);
     if (!b_cmp.has_value() || !c_cmp.has_value()) {
       preflight_error = "Decimal comparison failed on metric '" + mname + "'";
       out_report.verdict = GenesisAuditVerdict::PreflightError;
@@ -787,13 +821,13 @@ bool GenesisTraceAuditor::AuditJointControlExperiment(const GenesisAuditCase& au
     GenesisMetricComparison mc;
     mc.metric_name = mname;
     mc.unit = b_ev.metric_unit;
-    mc.genesis_target = target->ToString();
-    mc.genesis_tolerance_abs = tol->ToString();
-    mc.baseline_value = b_val->ToString();
-    mc.candidate_value = c_val->ToString();
-    mc.baseline_abs_err = b_err->ToString();
-    mc.candidate_abs_err = c_err->ToString();
-    mc.delta_candidate_minus_baseline = delta->ToString();
+    mc.genesis_target = *target;
+    mc.genesis_tolerance_abs = *tol;
+    mc.baseline_value = *b_val;
+    mc.candidate_value = *c_val;
+    mc.baseline_abs_err = *b_err;
+    mc.candidate_abs_err = *c_err;
+    mc.delta_candidate_minus_baseline = *delta;
     mc.baseline_within_tolerance = b_ok;
     mc.candidate_within_tolerance = c_ok;
     out_report.metric_comparisons.push_back(std::move(mc));
@@ -806,10 +840,469 @@ bool GenesisTraceAuditor::AuditJointControlExperiment(const GenesisAuditCase& au
       f.category = "PhysicsToleranceExceeded";
       f.causal_key = c_ev.causal_key;
       f.step_pos = c_ev.step_pos;
-      f.message = "Metric '" + mname + "' abs error " + c_err->ToString() + " " + c_ev.metric_unit +
-                  " exceeds Genesis tolerance " + tol->ToString() + " " + c_ev.metric_unit;
+      f.message = "Metric '" + mname + "' abs error " + *c_err + " " + c_ev.metric_unit +
+                  " exceeds Genesis tolerance " + *tol + " " + c_ev.metric_unit;
       f.raw_locator = c_ev.raw_locator;
       out_report.findings.push_back(std::move(f));
+    }
+  }
+
+  // 4.2 Validate EVERY PhysicsMetricSample across both sides (never mask untimed/same-step breaches or invalid decimals!).
+  std::set<std::string> already_reported_tol_locators;
+  for (const auto& f : out_report.findings) {
+    if (f.category == "PhysicsToleranceExceeded") {
+      already_reported_tol_locators.insert(
+          f.side + "|" + std::to_string(f.step_pos) + "|" + f.raw_locator);
+    }
+  }
+  auto validate_all_side_metrics = [&](const std::string& side_label,
+                                       const std::vector<GenesisTraceEvent>& events,
+                                       bool check_candidate_tol) -> bool {
+    for (const auto& ev : events) {
+      const auto norm_val = ExactDecimal::DecimalNormalize(ev.metric_value);
+      if (!norm_val.has_value()) {
+        preflight_error = "Invalid decimal value '" + ev.metric_value + "' on metric '" +
+                          ev.metric_name + "' (" + side_label + ")";
+        return false;
+      }
+      const bool has_t = !ev.target_value.empty();
+      const bool has_tol = !ev.tolerance_abs.empty();
+      if (has_t != has_tol) {
+        preflight_error = "Incomplete target_value or tolerance_abs on metric '" +
+                          ev.metric_name + "' (" + side_label + ")";
+        return false;
+      }
+      if (has_t && has_tol) {
+        const auto tv = ExactDecimal::DecimalNormalize(ev.target_value);
+        const auto tolv = ExactDecimal::DecimalNormalize(ev.tolerance_abs);
+        if (!tv.has_value() || !tolv.has_value() || (!tolv->empty() && tolv->front() == '-')) {
+          preflight_error = "Invalid target_value or tolerance_abs on metric '" +
+                            ev.metric_name + "' (" + side_label + ")";
+          return false;
+        }
+        if (check_candidate_tol) {
+          const auto err_abs = ExactDecimal::DecimalAbsDiff(*norm_val, *tv);
+          const auto cmp_tol = err_abs.has_value() ? ExactDecimal::DecimalCompare(*err_abs, *tolv) : std::nullopt;
+          if (!cmp_tol.has_value()) {
+            preflight_error = "Decimal comparison failed on metric '" + ev.metric_name + "'";
+            return false;
+          }
+          if (*cmp_tol > 0) {
+            any_tolerance_exceeded = true;
+            const std::string dedup_key =
+                side_label + "|" + std::to_string(ev.step_pos) + "|" + ev.metric_name + "|" + ev.raw_locator;
+            const std::string legacy_key =
+                side_label + "|" + std::to_string(ev.step_pos) + "|" + ev.raw_locator;
+            if (already_reported_tol_locators.count(legacy_key) == 0 &&
+                already_reported_tol_locators.insert(dedup_key).second) {
+              GenesisFinding f;
+              f.finding_id = "GEN-STEP-TOL-" + std::to_string(out_report.findings.size() + 1);
+              f.side = side_label;
+              f.category = "PhysicsToleranceExceeded";
+              f.causal_key = ev.causal_key;
+              f.step_pos = ev.step_pos;
+              f.message = "Sample metric '" + ev.metric_name + "' at step_pos=" +
+                          std::to_string(ev.step_pos) +
+                          (ev.time_us.has_value() ? (" (time_us=" + std::to_string(*ev.time_us) + ")") : "") +
+                          " abs error " + *err_abs + " " + ev.metric_unit +
+                          " exceeds Genesis tolerance " + *tolv + " " + ev.metric_unit;
+              f.raw_locator = ev.raw_locator;
+              out_report.findings.push_back(std::move(f));
+            }
+          }
+        }
+      }
+    }
+    return true;
+  };
+  if (!validate_all_side_metrics("Baseline", b_side.all_metric_events, false) ||
+      !validate_all_side_metrics("Candidate", c_side.all_metric_events, true)) {
+    out_report.verdict = GenesisAuditVerdict::PreflightError;
+    out_report.exit_code = genesis_verdict_exit_code(out_report.verdict);
+    return false;
+  }
+
+  // 4.5 Multi-step physical trajectory alignment, chunk digest scanning & LevelC checkpoint-resume audit.
+  auto collect_trajectory_steps = [](const std::map<uint64_t, SideStepSnapshot>& snaps) {
+    std::vector<const SideStepSnapshot*> timed;
+    std::vector<const SideStepSnapshot*> all;
+    for (const auto& [_, s] : snaps) {
+      all.push_back(&s);
+      if (s.time_us.has_value()) {
+        timed.push_back(&s);
+      }
+    }
+    return !timed.empty() ? timed : all;
+  };
+
+  const auto b_traj = collect_trajectory_steps(b_side.step_snapshots);
+  const auto c_traj = collect_trajectory_steps(c_side.step_snapshots);
+  const bool has_timed_steps =
+      (!b_traj.empty() && b_traj.front()->time_us.has_value()) ||
+      (!c_traj.empty() && c_traj.front()->time_us.has_value());
+  const bool has_cp_time =
+      baseline.header.checkpoint_time_us.has_value() || candidate.header.checkpoint_time_us.has_value();
+  const bool has_multi_step_traj =
+      (b_traj.size() > 1 || c_traj.size() > 1 || has_timed_steps || has_cp_time);
+
+  // LevelC trajectory runs MUST declare checkpoint_time_us so post-checkpoint drift can never bypass checks.
+  if (out_report.effective_qualification_level == QualificationLevel::LevelC_CheckpointResume &&
+      has_multi_step_traj && !candidate.header.checkpoint_time_us.has_value()) {
+    preflight_error =
+        "QualificationCredentialMissing: LevelC_CheckpointResume trajectory trace requires "
+        "non-null checkpoint_time_us on Candidate RunHeader";
+    out_report.verdict = GenesisAuditVerdict::PreflightError;
+    out_report.exit_code = genesis_verdict_exit_code(out_report.verdict);
+    return false;
+  }
+
+  size_t trajectory_missing_count = 0;
+  if (has_multi_step_traj) {
+    auto& ts = out_report.trajectory_summary;
+    ts.has_trajectory = true;
+    ts.total_steps_baseline = b_traj.size();
+    ts.total_steps_candidate = c_traj.size();
+
+    size_t b_offset = 0;
+    size_t c_offset = 0;
+    bool align_ready = true;
+
+    if (baseline.header.checkpoint_time_us.has_value()) {
+      if (!candidate.header.checkpoint_time_us.has_value()) {
+        align_ready = false;
+        ++trajectory_missing_count;
+        GenesisFinding f;
+        f.finding_id = "GEN-UNK-CP-" + std::to_string(trajectory_missing_count);
+        f.side = "Candidate";
+        f.category = "MissingEvidenceUnknownSpan";
+        f.message = "Baseline RunHeader declared checkpoint_time_us=" +
+                    std::to_string(*baseline.header.checkpoint_time_us) +
+                    " but Candidate RunHeader omitted checkpoint_time_us";
+        f.raw_locator = "RunHeader.checkpoint_time_us";
+        out_report.findings.push_back(std::move(f));
+      } else if (*baseline.header.checkpoint_time_us != *candidate.header.checkpoint_time_us) {
+        align_ready = false;
+        ++fixed_condition_violation_count;
+        GenesisFinding f;
+        f.finding_id = "GEN-FIX-" + std::to_string(fixed_condition_violation_count);
+        f.side = "Joint";
+        f.category = "FixedConditionDivergence";
+        f.message = "RunHeader checkpoint_time_us diverged: Baseline=" +
+                    std::to_string(*baseline.header.checkpoint_time_us) + " != Candidate=" +
+                    std::to_string(*candidate.header.checkpoint_time_us);
+        f.raw_locator = "RunHeader.checkpoint_time_us";
+        out_report.findings.push_back(std::move(f));
+      }
+    }
+
+    if (align_ready && candidate.header.checkpoint_time_us.has_value()) {
+      ts.has_checkpoint_boundary = true;
+      ts.checkpoint_time_us = candidate.header.checkpoint_time_us;
+      const uint64_t t_cp = *candidate.header.checkpoint_time_us;
+
+      bool found_b = false;
+      for (size_t i = 0; i < b_traj.size(); ++i) {
+        if (b_traj[i]->time_us.has_value() && *b_traj[i]->time_us == t_cp) {
+          b_offset = i;
+          found_b = true;
+          break;
+        }
+      }
+      bool found_c = false;
+      for (size_t i = 0; i < c_traj.size(); ++i) {
+        if (c_traj[i]->time_us.has_value() && *c_traj[i]->time_us == t_cp) {
+          c_offset = i;
+          found_c = true;
+          break;
+        }
+      }
+      if (!found_b || !found_c) {
+        align_ready = false;
+        ts.checkpoint_boundary_matched = false;
+        ++trajectory_missing_count;
+        GenesisFinding f;
+        f.finding_id = "GEN-UNK-CP-" + std::to_string(trajectory_missing_count);
+        f.side = "Joint";
+        f.category = "MissingEvidenceUnknownSpan";
+        f.message = "LevelC checkpoint boundary time_us=" + std::to_string(t_cp) +
+                    " missing from " + (!found_b && !found_c ? "both traces" : (!found_b ? "Baseline" : "Candidate"));
+        f.raw_locator = "RunHeader.checkpoint_time_us";
+        out_report.findings.push_back(std::move(f));
+      }
+    }
+
+    if (align_ready) {
+      const size_t b_rem = b_traj.size() - b_offset;
+      const size_t c_rem = c_traj.size() - c_offset;
+      const size_t common_n = std::min(b_rem, c_rem);
+      ts.common_steps_compared = common_n;
+
+      if (b_rem != c_rem) {
+        ++trajectory_missing_count;
+        GenesisFinding f;
+        f.finding_id = "GEN-UNK-TRAJ-" + std::to_string(trajectory_missing_count);
+        f.side = (c_rem < b_rem) ? "Candidate" : "Baseline";
+        f.category = "MissingEvidenceUnknownSpan";
+        f.message = "Trajectory step count mismatch in aligned window: Baseline has " +
+                    std::to_string(b_rem) + " steps while Candidate has " + std::to_string(c_rem) +
+                    " steps; missing suffix marked UNKNOWN";
+        f.raw_locator = "TrajectoryWindow#length";
+        out_report.findings.push_back(std::move(f));
+      }
+
+      // Compute step-boundary chunk digests (non-monotonic diverge-then-reconverge safe).
+      auto canonical_step_repr = [](const SideStepSnapshot& s) {
+        std::ostringstream oss;
+        oss << "t=";
+        if (s.time_us.has_value()) {
+          oss << *s.time_us;
+        } else {
+          oss << "none:" << s.step_pos;
+        }
+        for (const auto& [mname, ev] : s.metrics) {
+          const auto norm = ExactDecimal::DecimalNormalize(ev.metric_value);
+          oss << "|" << mname << "=" << (norm.has_value() ? *norm : ev.metric_value)
+              << "[" << ev.metric_unit << "]";
+        }
+        return oss.str();
+      };
+
+      const size_t chunk_sz = ts.chunk_size > 0 ? ts.chunk_size : 16;
+      ts.total_chunks = (common_n == 0) ? 0 : ((common_n + chunk_sz - 1) / chunk_sz);
+      bool prefix_matching = true;
+      for (size_t ch = 0; ch < ts.total_chunks; ++ch) {
+        const size_t start = ch * chunk_sz;
+        const size_t end = std::min(common_n, start + chunk_sz);
+        std::ostringstream bs;
+        std::ostringstream cs;
+        for (size_t k = start; k < end; ++k) {
+          bs << canonical_step_repr(*b_traj[b_offset + k]) << "\n";
+          cs << canonical_step_repr(*c_traj[c_offset + k]) << "\n";
+        }
+        const std::string bh = replaydelta::core::sha256_hex(bs.str());
+        const std::string chash = replaydelta::core::sha256_hex(cs.str());
+        if (prefix_matching && bh == chash) {
+          ++ts.identical_prefix_chunks;
+        } else {
+          prefix_matching = false;
+        }
+      }
+
+      bool boundary_ok = ts.has_checkpoint_boundary;
+      for (size_t k = 0; k < common_n; ++k) {
+        const SideStepSnapshot& bs = *b_traj[b_offset + k];
+        const SideStepSnapshot& cs = *c_traj[c_offset + k];
+        bool step_diverged = false;
+
+        if (bs.time_us != cs.time_us) {
+          step_diverged = true;
+          ++fixed_condition_violation_count;
+          if (!ts.first_divergent_step.has_value()) {
+            GenesisStepDiff d;
+            d.step_pos = cs.step_pos;
+            d.time_us = cs.time_us;
+            d.diff_kind = "TimestampMismatch";
+            d.metric_name = "time_us";
+            d.unit = "us";
+            d.baseline_value = bs.time_us.has_value() ? std::to_string(*bs.time_us) : "missing";
+            d.candidate_value = cs.time_us.has_value() ? std::to_string(*cs.time_us) : "missing";
+            d.baseline_locator = bs.locator;
+            d.candidate_locator = cs.locator;
+            ts.first_divergent_step = std::move(d);
+          }
+          GenesisFinding f;
+          f.finding_id = "GEN-TS-DIFF-" + std::to_string(out_report.findings.size() + 1);
+          f.side = "Joint";
+          f.category = "FixedConditionDivergence";
+          f.step_pos = cs.step_pos;
+          f.message = "Trajectory timestamp alignment mismatch at index " + std::to_string(k) +
+                      ": Baseline time_us=" + (bs.time_us.has_value() ? std::to_string(*bs.time_us) : "none") +
+                      " != Candidate time_us=" + (cs.time_us.has_value() ? std::to_string(*cs.time_us) : "none");
+          f.raw_locator = cs.locator;
+          out_report.findings.push_back(std::move(f));
+        }
+
+        std::set<std::string> step_metrics_union;
+        for (const auto& [mname, _] : bs.metrics) step_metrics_union.insert(mname);
+        for (const auto& [mname, _] : cs.metrics) step_metrics_union.insert(mname);
+
+        for (const auto& mname : step_metrics_union) {
+          const auto bit = bs.metrics.find(mname);
+          const auto cit = cs.metrics.find(mname);
+          if (bit == bs.metrics.end() || cit == cs.metrics.end()) {
+            step_diverged = true;
+            ++trajectory_missing_count;
+            const bool missing_b = (bit == bs.metrics.end());
+            if (!ts.first_divergent_step.has_value()) {
+              GenesisStepDiff d;
+              d.step_pos = cs.step_pos;
+              d.time_us = cs.time_us;
+              d.diff_kind = "MetricPresenceDiff";
+              d.metric_name = mname;
+              d.unit = missing_b ? cit->second.metric_unit : bit->second.metric_unit;
+              d.baseline_value = missing_b ? "missing" : bit->second.metric_value;
+              d.candidate_value = missing_b ? cit->second.metric_value : "missing";
+              d.baseline_locator = missing_b ? bs.locator : bit->second.raw_locator;
+              d.candidate_locator = missing_b ? cit->second.raw_locator : cs.locator;
+              ts.first_divergent_step = std::move(d);
+            }
+            GenesisFinding f;
+            f.finding_id = "GEN-UNK-STEP-" + std::to_string(trajectory_missing_count);
+            f.side = missing_b ? "Baseline" : "Candidate";
+            f.category = "MissingEvidenceUnknownSpan";
+            f.step_pos = cs.step_pos;
+            f.message = "Trajectory metric '" + mname + "' missing at step_pos=" +
+                        std::to_string(cs.step_pos) + " on " + (missing_b ? "Baseline" : "Candidate");
+            f.raw_locator = missing_b ? cit->second.raw_locator : bit->second.raw_locator;
+            out_report.findings.push_back(std::move(f));
+            continue;
+          }
+
+          const auto& bev = bit->second;
+          const auto& cev = cit->second;
+          if (bev.metric_unit != cev.metric_unit) {
+            preflight_error = "PhysicalUnitMismatch for trajectory metric '" + mname +
+                              "' at step_pos=" + std::to_string(cs.step_pos) + ": Baseline '" +
+                              bev.metric_unit + "' != Candidate '" + cev.metric_unit + "'";
+            out_report.verdict = GenesisAuditVerdict::PreflightError;
+            out_report.exit_code = genesis_verdict_exit_code(out_report.verdict);
+            return false;
+          }
+          const bool b_has_tol = !bev.target_value.empty() || !bev.tolerance_abs.empty();
+          const bool c_has_tol = !cev.target_value.empty() || !cev.tolerance_abs.empty();
+          if (b_has_tol != c_has_tol) {
+            preflight_error = "GenesisToleranceMismatch for trajectory metric '" + mname +
+                              "' at step_pos=" + std::to_string(cs.step_pos);
+            out_report.verdict = GenesisAuditVerdict::PreflightError;
+            out_report.exit_code = genesis_verdict_exit_code(out_report.verdict);
+            return false;
+          }
+
+          const auto bv = ExactDecimal::DecimalNormalize(bev.metric_value);
+          const auto cv = ExactDecimal::DecimalNormalize(cev.metric_value);
+          if (!bv.has_value() || !cv.has_value()) {
+            preflight_error = "Invalid decimal representation on trajectory metric '" + mname +
+                              "' at step_pos=" + std::to_string(cs.step_pos);
+            out_report.verdict = GenesisAuditVerdict::PreflightError;
+            out_report.exit_code = genesis_verdict_exit_code(out_report.verdict);
+            return false;
+          }
+
+          if (b_has_tol) {
+            if (bev.target_value.empty() || bev.tolerance_abs.empty() ||
+                bev.target_value != cev.target_value || bev.tolerance_abs != cev.tolerance_abs) {
+              preflight_error = "GenesisToleranceMismatch for trajectory metric '" + mname +
+                                "' at step_pos=" + std::to_string(cs.step_pos);
+              out_report.verdict = GenesisAuditVerdict::PreflightError;
+              out_report.exit_code = genesis_verdict_exit_code(out_report.verdict);
+              return false;
+            }
+            const auto tv = ExactDecimal::DecimalNormalize(cev.target_value);
+            const auto tolv = ExactDecimal::DecimalNormalize(cev.tolerance_abs);
+            if (!tv.has_value() || !tolv.has_value() || (!tolv->empty() && tolv->front() == '-')) {
+              preflight_error = "Invalid tolerance decimal on trajectory metric '" + mname + "'";
+              out_report.verdict = GenesisAuditVerdict::PreflightError;
+              out_report.exit_code = genesis_verdict_exit_code(out_report.verdict);
+              return false;
+            }
+            const auto cerr = ExactDecimal::DecimalAbsDiff(*cv, *tv);
+            const auto ccmp = cerr.has_value() ? ExactDecimal::DecimalCompare(*cerr, *tolv) : std::nullopt;
+            if (!ccmp.has_value()) {
+              preflight_error = "Decimal comparison failed on trajectory metric '" + mname + "'";
+              out_report.verdict = GenesisAuditVerdict::PreflightError;
+              out_report.exit_code = genesis_verdict_exit_code(out_report.verdict);
+              return false;
+            }
+            if (*ccmp > 0) {
+              any_tolerance_exceeded = true;
+              const std::string dedup_key =
+                  "Candidate|" + std::to_string(cev.step_pos) + "|" + mname + "|" + cev.raw_locator;
+              const std::string legacy_key =
+                  "Candidate|" + std::to_string(cev.step_pos) + "|" + cev.raw_locator;
+              if (already_reported_tol_locators.count(legacy_key) == 0 &&
+                  already_reported_tol_locators.insert(dedup_key).second) {
+                GenesisFinding f;
+                f.finding_id = "GEN-STEP-TOL-" + std::to_string(out_report.findings.size() + 1);
+                f.side = "Candidate";
+                f.category = "PhysicsToleranceExceeded";
+                f.causal_key = cev.causal_key;
+                f.step_pos = cev.step_pos;
+                f.message = "Mid-trajectory metric '" + mname + "' at step_pos=" +
+                            std::to_string(cev.step_pos) +
+                            (cev.time_us.has_value() ? (" (time_us=" + std::to_string(*cev.time_us) + ")") : "") +
+                            " abs error " + *cerr + " " + cev.metric_unit +
+                            " exceeds Genesis tolerance " + *tolv + " " + cev.metric_unit;
+                f.raw_locator = cev.raw_locator;
+                out_report.findings.push_back(std::move(f));
+              }
+            }
+          }
+
+          const auto cmp_bc = ExactDecimal::DecimalCompare(*bv, *cv);
+          if (cmp_bc.has_value() && *cmp_bc != 0) {
+            step_diverged = true;
+            const auto delta_bc = ExactDecimal::DecimalSubtract(*cv, *bv);
+            if (ts.has_checkpoint_boundary && k == 0) {
+              boundary_ok = false;
+              ++fixed_condition_violation_count;
+              GenesisFinding f;
+              f.finding_id = "GEN-CP-BOUND-" + std::to_string(out_report.findings.size() + 1);
+              f.side = "Joint";
+              f.category = "CheckpointBoundaryMismatch";
+              f.step_pos = cs.step_pos;
+              f.message = "LevelC checkpoint boundary mismatch at time_us=" +
+                          std::to_string(*ts.checkpoint_time_us) + " on '" + mname +
+                          "': Baseline=" + *bv + " vs Candidate=" + *cv + " (" + cev.metric_unit + ")";
+              f.raw_locator = cev.raw_locator;
+              out_report.findings.push_back(std::move(f));
+            }
+            if (!ts.first_divergent_step.has_value()) {
+              GenesisStepDiff d;
+              d.step_pos = cs.step_pos;
+              d.time_us = cs.time_us;
+              d.diff_kind = (ts.has_checkpoint_boundary && k == 0)
+                                ? "CheckpointBoundaryMismatch"
+                                : "MetricValueDiff";
+              d.metric_name = mname;
+              d.unit = cev.metric_unit;
+              d.baseline_value = *bv;
+              d.candidate_value = *cv;
+              d.delta_candidate_minus_baseline = delta_bc.value_or("");
+              d.baseline_locator = bev.raw_locator;
+              d.candidate_locator = cev.raw_locator;
+              ts.first_divergent_step = std::move(d);
+            }
+          }
+        }
+        if (step_diverged) {
+          ++ts.divergent_step_count;
+          if (ts.has_checkpoint_boundary && k == 0) {
+            boundary_ok = false;
+          }
+        }
+      }
+
+      if (ts.has_checkpoint_boundary) {
+        ts.checkpoint_boundary_matched = boundary_ok;
+        if (boundary_ok && audit_case.expected_varied_parameter.empty() &&
+            ts.divergent_step_count > 0 && ts.first_divergent_step.has_value()) {
+          any_tolerance_exceeded = true;
+          const auto& fd = *ts.first_divergent_step;
+          GenesisFinding f;
+          f.finding_id = "GEN-CP-DRIFT-" + std::to_string(out_report.findings.size() + 1);
+          f.side = "Candidate";
+          f.category = "CheckpointResumeDivergence";
+          f.step_pos = fd.step_pos;
+          f.message = "LevelC resumed suffix diverged from uninterrupted baseline at step_pos=" +
+                      std::to_string(fd.step_pos) +
+                      (fd.time_us.has_value() ? (" (time_us=" + std::to_string(*fd.time_us) + ")") : "") +
+                      " on '" + fd.metric_name + "': Baseline=" + fd.baseline_value +
+                      " vs Candidate=" + fd.candidate_value + " (delta=" +
+                      fd.delta_candidate_minus_baseline + " " + fd.unit + ")";
+          f.raw_locator = fd.candidate_locator;
+          out_report.findings.push_back(std::move(f));
+        }
+      }
     }
   }
 
@@ -819,7 +1312,8 @@ bool GenesisTraceAuditor::AuditJointControlExperiment(const GenesisAuditCase& au
   const bool has_missing_evidence =
       (b_side.missing_evidence_count > 0 || c_side.missing_evidence_count > 0 ||
        !out_report.missing_pinned_parameters.empty() || header_missing_count > 0 ||
-       asymmetric_param_missing_count > 0 || missing_metric_count > 0);
+       asymmetric_param_missing_count > 0 || missing_metric_count > 0 ||
+       trajectory_missing_count > 0);
   const bool multiple_varied = (out_report.actual_varied_parameters.size() > 1);
   const bool has_fixed_condition_violation =
       (fixed_condition_violation_count > 0 || !out_report.violated_pinned_parameters.empty());
@@ -907,6 +1401,37 @@ std::string GenesisTraceAuditor::SerializeReportJson(const GenesisAuditReport& r
         {"candidate_within_tolerance", m.candidate_within_tolerance}});
   }
 
+  nlohmann::json traj_j{
+      {"has_trajectory", report.trajectory_summary.has_trajectory},
+      {"total_steps_baseline", report.trajectory_summary.total_steps_baseline},
+      {"total_steps_candidate", report.trajectory_summary.total_steps_candidate},
+      {"common_steps_compared", report.trajectory_summary.common_steps_compared},
+      {"has_checkpoint_boundary", report.trajectory_summary.has_checkpoint_boundary},
+      {"checkpoint_time_us",
+       report.trajectory_summary.checkpoint_time_us.has_value()
+           ? nlohmann::json(*report.trajectory_summary.checkpoint_time_us)
+           : nlohmann::json(nullptr)},
+      {"checkpoint_boundary_matched", report.trajectory_summary.checkpoint_boundary_matched},
+      {"chunk_size", report.trajectory_summary.chunk_size},
+      {"total_chunks", report.trajectory_summary.total_chunks},
+      {"identical_prefix_chunks", report.trajectory_summary.identical_prefix_chunks},
+      {"divergent_step_count", report.trajectory_summary.divergent_step_count},
+      {"first_divergent_step", nullptr}};
+  if (report.trajectory_summary.first_divergent_step.has_value()) {
+    const auto& fd = *report.trajectory_summary.first_divergent_step;
+    traj_j["first_divergent_step"] = nlohmann::json{
+        {"step_pos", fd.step_pos},
+        {"time_us", fd.time_us.has_value() ? nlohmann::json(*fd.time_us) : nlohmann::json(nullptr)},
+        {"diff_kind", fd.diff_kind},
+        {"metric_name", fd.metric_name},
+        {"unit", fd.unit},
+        {"baseline_value", fd.baseline_value},
+        {"candidate_value", fd.candidate_value},
+        {"delta_candidate_minus_baseline", fd.delta_candidate_minus_baseline},
+        {"baseline_locator", fd.baseline_locator},
+        {"candidate_locator", fd.candidate_locator}};
+  }
+
   nlohmann::json j{
       {"schema_version", report.schema_version},
       {"case_id", report.case_id},
@@ -928,6 +1453,7 @@ std::string GenesisTraceAuditor::SerializeReportJson(const GenesisAuditReport& r
       {"candidate_late_discarded_count", report.candidate_late_discarded_count},
       {"findings", std::move(findings_arr)},
       {"metric_comparisons", std::move(metrics_arr)},
+      {"trajectory_summary", std::move(traj_j)},
       {"authority_boundary_note", report.authority_boundary_note},
       {"recommended_next_experiment", report.recommended_next_experiment}};
   return j.dump(indent) + "\n";
@@ -970,7 +1496,31 @@ std::string GenesisTraceAuditor::RenderReportMarkdown(const GenesisAuditReport& 
     md << "\n";
   }
 
-  md << "## 3. 离散四维因果与条件发现明细\n\n";
+  if (report.trajectory_summary.has_trajectory) {
+    const auto& ts = report.trajectory_summary;
+    md << "## 3. 多步物理时序对齐与首差定位\n\n";
+    md << "| 项目 | 结果 |\n| --- | --- |\n";
+    md << "| 步数 (Baseline / Candidate / 对齐比较) | `" << ts.total_steps_baseline << "` / `"
+       << ts.total_steps_candidate << "` / `" << ts.common_steps_compared << "` |\n";
+    md << "| 步边界分块摘要 (`chunk_size=" << ts.chunk_size << "`) | 共 `" << ts.total_chunks
+       << "` 块，跳过相同前缀 `" << ts.identical_prefix_chunks << "` 块 |\n";
+    if (ts.has_checkpoint_boundary && ts.checkpoint_time_us.has_value()) {
+      md << "| `LevelC` 恢复点边界 (`time_us=" << *ts.checkpoint_time_us << "`) | `"
+         << (ts.checkpoint_boundary_matched ? "Matched" : "Mismatch/Missing") << "` |\n";
+    }
+    md << "| 分歧步数 (`divergent_step_count`) | `" << ts.divergent_step_count << "` |\n";
+    if (ts.first_divergent_step.has_value()) {
+      const auto& fd = *ts.first_divergent_step;
+      md << "| 首个偏离步 (`first_divergent_step`) | `step_pos=" << fd.step_pos << "`"
+         << (fd.time_us.has_value() ? (" / `time_us=" + std::to_string(*fd.time_us) + " us`") : "")
+         << " / `" << fd.diff_kind << "` / `" << fd.metric_name << "` (`" << fd.baseline_value
+         << "` vs `" << fd.candidate_value << "` " << fd.unit << ", Δ=`"
+         << fd.delta_candidate_minus_baseline << "`) |\n";
+    }
+    md << "\n";
+  }
+
+  md << "## 4. 离散四维因果与条件发现明细\n\n";
   if (report.findings.empty()) {
     md << "无异常发现。\n";
   } else {

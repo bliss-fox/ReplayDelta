@@ -1,0 +1,9 @@
+{
+  "schema_version": "rd.timing.case.v1",
+  "case_id": "timing_early_step16_energy_ok",
+  "description": "Counterexample from control-timing.md: candidate applies torque 1 physics step early (step=16 instead of 17), while terminal state is identical (idle) and energy residual stays within budget. TimingViolation MUST NOT be masked.",
+  "required_qualification_level": "LevelB_FullInitialRerun",
+  "matcher_key": "command",
+  "baseline_trace_path": "baseline_trace.jsonl",
+  "candidate_trace_path": "candidate_trace.jsonl"
+}

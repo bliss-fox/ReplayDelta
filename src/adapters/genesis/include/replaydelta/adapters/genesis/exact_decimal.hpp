@@ -26,8 +26,17 @@ public:
 
   // Returns std::nullopt on int64 overflow during scale alignment.
   static std::optional<int> Compare(const ExactDecimal& a, const ExactDecimal& b) noexcept;
+  static std::optional<ExactDecimal> Add(const ExactDecimal& a, const ExactDecimal& b) noexcept;
   static std::optional<ExactDecimal> Subtract(const ExactDecimal& a, const ExactDecimal& b) noexcept;
   static std::optional<ExactDecimal> AbsDiff(const ExactDecimal& a, const ExactDecimal& b) noexcept;
+
+  // Overflow-free exact base-10 string decimal arithmetic for arbitrary-scale physical
+  // snapshots (e.g. Chrono time-series observables and work-energy residuals).
+  static std::optional<std::string> DecimalNormalize(std::string_view text);
+  static std::optional<int> DecimalCompare(std::string_view a, std::string_view b);
+  static std::optional<std::string> DecimalAdd(std::string_view a, std::string_view b);
+  static std::optional<std::string> DecimalSubtract(std::string_view a, std::string_view b);
+  static std::optional<std::string> DecimalAbsDiff(std::string_view a, std::string_view b);
 
   std::string ToString() const;
 
