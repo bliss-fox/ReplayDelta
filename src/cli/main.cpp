@@ -1,4 +1,5 @@
 #include "phase2_commands.hpp"
+#include "phase3_commands.hpp"
 #include "process_runner.hpp"
 
 #include "replaydelta/adapters/orderbook/liquibook_adapter.hpp"
@@ -81,7 +82,10 @@ void print_top_usage(std::ostream& os) {
      << "  replaydelta pipeline --case <case.json> --out-dir <report_dir> [--repeat-runs <N>=2]\n"
      << "  replaydelta recovery-demo --out-dir <dir>\n"
      << "  replaydelta chunk-diff --baseline <a.jsonl> --candidate <b.jsonl> [--chunk-size <N>=256] --out-dir <dir>\n"
-     << "  replaydelta reduce --case <case.json> [--preserve-convergence] [--max-reruns <N>=200] --out-dir <dir>\n";
+     << "  replaydelta reduce --case <case.json> [--preserve-convergence] [--max-reruns <N>=200] --out-dir <dir>\n"
+     << "  replaydelta genesis-audit --case <genesis_case.json> --out-dir <dir>\n"
+     << "  replaydelta bundle-pack --case <case.json> --report <report.json> --policy-id <id> --level <LevelA|LevelB|LevelC> [--conditions <cond.json>] --out <bundle.json>\n"
+     << "  replaydelta bundle-verify --bundle <bundle.json> [--case <case.json>] [--report <report.json>] [--new-conditions <cond.json>] [--out-dir <dir>]\n";
 }
 
 bool parse_strict_int(std::string_view s, int& out) {
@@ -1006,6 +1010,15 @@ int main() {
   }
   if (subcmd == "reduce") {
     return handle_reduce(args);
+  }
+  if (subcmd == "genesis-audit") {
+    return handle_genesis_audit(args);
+  }
+  if (subcmd == "bundle-pack") {
+    return handle_bundle_pack(args);
+  }
+  if (subcmd == "bundle-verify") {
+    return handle_bundle_verify(args);
   }
 
   std::cerr << "Unknown subcommand: " << subcmd << "\n";

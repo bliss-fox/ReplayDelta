@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ReplayDelta VERSION 0.2.0 LANGUAGES C CXX)
+project(ReplayDelta VERSION 0.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -196,9 +196,35 @@ target_link_libraries(replaydelta_recovery
 )
 replaydelta_apply_strict_flags(replaydelta_recovery)
 
+add_library(replaydelta_genesis STATIC
+  src/adapters/genesis/src/exact_decimal.cpp
+  src/adapters/genesis/src/genesis_trace_auditor.cpp
+)
+target_include_directories(replaydelta_genesis PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/adapters/genesis/include"
+)
+target_link_libraries(replaydelta_genesis
+  PUBLIC
+    replaydelta_core
+)
+replaydelta_apply_strict_flags(replaydelta_genesis)
+
+add_library(replaydelta_tracedesk STATIC
+  src/protocols/tracedesk/src/evidence_bundle.cpp
+)
+target_include_directories(replaydelta_tracedesk PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/protocols/tracedesk/include"
+)
+target_link_libraries(replaydelta_tracedesk
+  PUBLIC
+    replaydelta_core
+)
+replaydelta_apply_strict_flags(replaydelta_tracedesk)
+
 add_executable(replaydelta_cli
   src/cli/process_runner.cpp
   src/cli/phase2_commands.cpp
+  src/cli/phase3_commands.cpp
   src/cli/main.cpp
 )
 set_target_properties(replaydelta_cli PROPERTIES OUTPUT_NAME "replaydelta")
@@ -207,6 +233,8 @@ target_link_libraries(replaydelta_cli PRIVATE
   replaydelta_mcap_io
   replaydelta_orderbook
   replaydelta_recovery
+  replaydelta_genesis
+  replaydelta_tracedesk
 )
 replaydelta_apply_strict_flags(replaydelta_cli)
 
@@ -219,6 +247,8 @@ add_executable(replaydelta_tests
   tests/test_phase2a_sqlite_recovery.cpp
   tests/test_phase2b_chunk_and_reduce.cpp
   tests/test_phase2c_pro_rata.cpp
+  tests/test_phase3a_genesis_adapter.cpp
+  tests/test_phase3b_tracedesk_bundle.cpp
 )
 target_include_directories(replaydelta_tests PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/tests"
@@ -228,6 +258,8 @@ target_link_libraries(replaydelta_tests PRIVATE
   replaydelta_mcap_io
   replaydelta_orderbook
   replaydelta_recovery
+  replaydelta_genesis
+  replaydelta_tracedesk
   Catch2WithMain
 )
 target_compile_definitions(replaydelta_tests PRIVATE
@@ -246,4 +278,6 @@ add_test(NAME replaydelta.counterexamples COMMAND replaydelta_tests "[counterexa
 add_test(NAME replaydelta.phase2a COMMAND replaydelta_tests "[phase2a]")
 add_test(NAME replaydelta.phase2b COMMAND replaydelta_tests "[phase2b]")
 add_test(NAME replaydelta.phase2c COMMAND replaydelta_tests "[phase2c]")
+add_test(NAME replaydelta.phase3a COMMAND replaydelta_tests "[phase3a]")
+add_test(NAME replaydelta.phase3b COMMAND replaydelta_tests "[phase3b]")
 add_test(NAME replaydelta.all COMMAND replaydelta_tests)

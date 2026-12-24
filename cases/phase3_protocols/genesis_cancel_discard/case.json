@@ -1,0 +1,10 @@
+{
+  "schema_version": "rd.genesis.case.v1",
+  "case_id": "genesis_cancel_discard",
+  "description": "Phase 3A: Late async result for cancelled generation=1 is cleanly discarded without mutating active state (LevelA read-only trace audit).",
+  "required_qualification_level": "LevelA_ReadOnlyTraceAudit",
+  "baseline_trace_path": "baseline_trace.jsonl",
+  "candidate_trace_path": "candidate_trace.jsonl",
+  "pinned_parameters": ["load_mass", "pivot_pos"],
+  "expected_varied_parameter": ""
+}

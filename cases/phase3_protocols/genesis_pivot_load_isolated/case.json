@@ -1,0 +1,10 @@
+{
+  "schema_version": "rd.genesis.case.v1",
+  "case_id": "genesis_pivot_load_isolated",
+  "description": "Phase 3A controlled follow-up: load_mass pinned identically at 12.500 kg while only pivot_pos varies (120.0 -> 135.0 mm); exact decimal comparison against Genesis tolerance +-10.000 MPa (exit 0).",
+  "required_qualification_level": "LevelB_FullInitialRerun",
+  "baseline_trace_path": "baseline_trace.jsonl",
+  "candidate_trace_path": "candidate_trace.jsonl",
+  "pinned_parameters": ["load_mass"],
+  "expected_varied_parameter": "pivot_pos"
+}

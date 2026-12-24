@@ -1,0 +1,10 @@
+{
+  "schema_version": "rd.genesis.case.v1",
+  "case_id": "genesis_stale_writeback",
+  "description": "Phase 3A: Candidate illegally writes back cancelled generation=1 result into active revision/state -> StaleGenerationWritebackViolation (exit 14).",
+  "required_qualification_level": "LevelA_ReadOnlyTraceAudit",
+  "baseline_trace_path": "baseline_trace.jsonl",
+  "candidate_trace_path": "candidate_trace.jsonl",
+  "pinned_parameters": ["load_mass", "pivot_pos"],
+  "expected_varied_parameter": ""
+}
