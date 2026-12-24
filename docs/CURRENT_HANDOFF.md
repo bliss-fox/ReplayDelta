@@ -1,10 +1,10 @@
-# ReplayDelta 当前交接｜Phase 1–5 均已验收并授权推主线（含跨平台 POSIX 移植与三平台 CI）
+# ReplayDelta 当前交接｜Phase 1–5 均已推主线，三平台 6/6 GitHub Actions CI 全绿通过
 
 2026-12-24 · [接手约定](../AGENTS.md) · [愿景](PROJECT_VISION.md) · [设计契约](design.md) · [长期记忆](PROJECT_MEMORY.md) · [换机](PROJECT_MEMORY.md#move)
 
-**Phase 1（`e8ec78e`）、Phase 2（`02e0589`）、Phase 3（`f70ae8c`）与 Phase 4（[`300f5ba`](https://github.com/bliss-fox/ReplayDelta/commit/300f5ba8669303a2d4fe24102c992a7d27ad5d94)）均已验收并推送至 `origin/main`；Phase 5（跨平台 POSIX 移植、Linux/macOS CMakePresets & `scripts/build.sh` 与三平台 GitHub Actions CI）已完成双生成器本地实测、独立跨平台复核（`PASS_WITH_NON_BLOCKING_NOTES`，6 项加固建议已落地复测），并已获负责人正式验收与主线提交推送授权。** 全程零新增第三方依赖、零修改外部仓库，`experiments/`（`HEAD:experiments` = `b8bb0c7bd52ce7178407a791972c55c4c3d77548`）与 `src/core/` 均保持零改动。
+**Phase 1（`e8ec78e`）、Phase 2（`02e0589`）、Phase 3（`f70ae8c`）、Phase 4（`300f5ba`）与 Phase 5（`64b1652` + `27565ed` + 跨平台 CI 定向修复 [`c6915bb`](https://github.com/bliss-fox/ReplayDelta/commit/c6915bbdde2855abdf5088b712e7a1a6157716ab)）均已验收并推送至 `origin/main`，且在 GitHub Actions 真实三平台运行器（Run [`51492292163`](https://github.com/bliss-fox/ReplayDelta/actions/runs/51492292163)）上达成 6/6 全绿通过。** 全程零新增第三方依赖、零修改外部仓库，`experiments/` 树哈希始终保持 `b8bb0c7bd52ce7178407a791972c55c4c3d77548` 零改动；为满足真实 GCC 15 / Clang 21 / AppleClang 21 `-Werror=unused-function`，`c6915bb` 仅在 `src/core/src/model/json_codecs.cpp` 删除 9 行未被引用的匿名命名空间辅助函数 `require_bool`（零语义变更），并将 `VS2022` CI 矩阵固定至 `windows-2022`。
 
-**当前能做的事**　在 Windows x64（VS 2022 MSVC `19.44.35230.0`，C++20）上离线核验全部 43 份锁定依赖，通过 `Ninja` / `VS2022` 双生成器零警告编译 `replaydelta` 与 `replaydelta_tests`，运行 **15 组 `ctest` 套件（45 个用例 / 992 条断言）**，覆盖完整 Phase 1–5 闭环：
+**当前能做的事**　在 **Windows x64（MSVC 19.44 VS2022 & MSVC 19.52 VS2026 / Ninja）**、**Ubuntu 26.04 x64（GCC 15.2.0 & Clang 21.1.8）** 与 **macOS 26 ARM64（AppleClang 21.0.0）** 上核验全部 43 份锁定依赖，零自研警告（`/W4 /WX` 或 `-Wall -Wextra -Werror`）编译 `replaydelta` 与 `replaydelta_tests`，运行 **15 组 `ctest` 套件（45 个用例 / 992 条断言）** 与 E2E 烟雾，覆盖完整 Phase 1–5 闭环：
 - Phase 1：`run` / `verify-repeat` / `compare` / `pipeline`（对照 `1`/`2A`/`2B-i`/`2B-ii`/`3`/`3B` 与 `CE-01..CE-07`）；
 - Phase 2A：`recovery-demo`（静态 SQLite `3.50.4` WAL + `synchronous=FULL`、子进程 `_Exit(41)`/`_Exit(42)`、100 笔同价买单 + 卖 37 + 盘口推进后二次重试零增量 + `PayloadConflict` + 不中断对照 + 双路径性能分离）；
 - Phase 2B：`chunk-diff`（完整命令边界块摘要定位先分歧后汇合首差）与 `reduce`（单源偏序 DAG 依赖保持缩减 vs 同预算公平谓词 `ddmin` 对照）；
@@ -17,16 +17,16 @@
 - Phase 4D：中英双语 [README.md](../README.md) 实装入口同步与 3 组新 CTest 套件接入；
 - Phase 5：`process_runner` 与 `test_helpers` 补齐 POSIX（Linux `/proc/self/exe` + macOS `_NSGetExecutablePath` + `fork`/`execv`/`waitpid`）跨平台子进程层、`tracedesk_exporter.hpp` 显式补全 `<cstdint>`、`CMakeLists.txt` 增加 `Threads::Threads` + `${CMAKE_DL_LIBS}` 与 GCC/Clang `-Wno-unused-result` 隔离、`CMakePresets.json` 覆盖 Windows/Linux/macOS、新增 [scripts/build.sh](../scripts/build.sh) 与三平台 [.github/workflows/ci.yml](../.github/workflows/ci.yml)，并补充 `[phase5]` 跨平台路径/引号/嵌套子进程单测。
 
-**尚未交付**　推送至 `origin/main` 后在 GitHub Actions 真实运行器上完成 Linux（GCC/Clang）与 macOS（AppleClang）首次实跑确认（若发现跨平台实跑偏差则按本轮授权即时修复重验）；以及范围之外的硬件掉电/多写者并发测试与外部仓库跨仓源码协同。
+**尚未交付**　当前 Phase 1–5 既定主线与三平台 CI 实跑验证已全部收口。以下超出当前主线范围的工作尚未开工，另需负责人立项授权：硬件掉电 fsync 撕裂 / 多写者并发压测、外部 Genesis / TraceDesk 仓库跨仓源码协同与桌面端联调，以及正式 Git 标签 / GitHub Release 发布。
 
 ## 受测基线、工作区与依赖构建
 
 | 项目 | 当前状态与入口 | 说明 |
 | --- | --- | --- |
-| Git 基线与分支 | `main`（基于 `300f5ba8669303a2d4fe24102c992a7d27ad5d94` 演进） | Phase 5 跨平台与 CI 交付物（`process_runner.*`、`main.cpp`、`test_helpers.hpp`、`tracedesk_exporter.hpp`、`dual_path_benchmark.cpp`、`CMakeLists.txt`、`CMakePresets.json`、`scripts/build.sh`、`scripts/prepare_deps.py`、`.github/workflows/ci.yml`、`tests/test_phase5_portability.cpp`、`README.md` 与文档同步）已获负责人验收，按两步逻辑提交并推送至 `origin/main`（`scripts/build.sh` 以 `100755` 权限提交）。 |
-| 只读实验树 | `HEAD:experiments` = `b8bb0c7bd52ce7178407a791972c55c4c3d77548` | `git diff -- experiments/` 与 `git diff -- src/core/` 均为空；[依赖清单](../experiments/dependencies.json) 与四组探针原件零改动。 |
+| Git 基线与分支 | `main`（实测代码提交 [`c6915bb`](https://github.com/bliss-fox/ReplayDelta/commit/c6915bbdde2855abdf5088b712e7a1a6157716ab)，紧随本交接同步提交） | Phase 5 代码与 CI 交付（`64b1652`、`27565ed`、`c6915bb`）已推至 `origin/main`（`scripts/build.sh` 权限 `100755`）；GitHub Actions Run [`51492292163`](https://github.com/bliss-fox/ReplayDelta/actions/runs/51492292163) 在 `c6915bb` 上 6/6 全绿通过。 |
+| 只读实验树 | `HEAD:experiments` = `b8bb0c7bd52ce7178407a791972c55c4c3d77548` | `experiments/` 零改动；[依赖清单](../experiments/dependencies.json) 与四组探针原件零改动，并已由 CI `hygiene` 作业自动守卫。 |
 | 依赖锁定 | [lock.json](../third_party/lock.json) · [prepare_deps.py](../scripts/prepare_deps.py) | 锁定 43 份文件并校验 SHA-256（Phase 5 零新增第三方依赖，零重型中间件）。 |
-| 构建与测试入口 | [build.ps1](../scripts/build.ps1) · [build.sh](../scripts/build.sh) · [CMakeLists.txt](../CMakeLists.txt) · [CMakePresets.json](../CMakePresets.json) · [ci.yml](../.github/workflows/ci.yml) | Windows 本地实测 VS 2022 MSVC `19.44.35230.0`（`/W4 /WX`），`ctest` 运行 15 组套件；Linux/macOS 工具链由 GitHub Actions CI 推送后实跑验证。 |
+| 构建与测试入口 | [build.ps1](../scripts/build.ps1) · [build.sh](../scripts/build.sh) · [CMakeLists.txt](../CMakeLists.txt) · [CMakePresets.json](../CMakePresets.json) · [ci.yml](../.github/workflows/ci.yml) | 五套真实编译器均实测零警告通过 15/15 CTest：Windows MSVC `19.44`（VS2022）& `19.52`（Ninja / VS2026）、Ubuntu GCC `15.2.0` & Clang `21.1.8`、macOS ARM64 AppleClang `21.0.0`。 |
 
 ```powershell
 # 1. 离线核验 43 份锁定依赖（含 SQLite 3.50.4；亦可 --download）
@@ -49,7 +49,14 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Config Release 
 ### 1. 开发与测试自验（2026-12-24）
 
 - **双生成器编译与 CTest**：`Ninja` Release（58 步 `7.39s`）与 `VS2022` Release（`8.15s`）均以 0 自研警告完成全部目标编译；`ctest --output-on-failure` **15/15 套件全通过**（共 **45 个用例 / 992 条断言**）。
-- **Phase 5 本地实测与静态校验**：PyYAML 解析 `.github/workflows/ci.yml` 通过；`CMakePresets.json` 合法；`scripts/build.sh` 纯 LF 无 CRLF；`[phase5]` 跨平台测试实跑含空格 + 中文 UTF-8 目录及带引号参数的 `genesis-audit` / `bundle-pack` / `bundle-advise` / 嵌套 `pipeline` 子进程全部通过。
+- **Phase 5 本地实测与真实三平台 GitHub Actions CI 实跑（Run [`51492292163`](https://github.com/bliss-fox/ReplayDelta/actions/runs/51492292163) @ `c6915bb`）**：
+  - 首轮 CI（Run `51489946647` @ `27565ed`）实测暴露两处真问题：① GCC/Clang/AppleClang 均报 `src/core/src/model/json_codecs.cpp:48` 未用辅助函数 `require_bool`（`-Werror=unused-function`）；② `windows-latest` 已升级为 `windows-2025-vs2026`（仅含 VS 2026，不含 VS 17 2022）。在 `c6915bb` 定向删除死函数并将 `VS2022` 固定到 `windows-2022` 后，第二轮 CI **6/6 全绿**：
+    - `Hygiene & Experiments Immutability`（`ubuntu-26.04`）：`PASS`（`4s`，全树 `git diff --check` + `HEAD:experiments` 守卫 + JSON 校验）；
+    - `Ubuntu x64 (clang)`（`ubuntu-26.04`，**Clang 21.1.8**，`-Wall -Wextra -Werror`）：**15/15 CTest `PASS`**（`1.14s`）+ E2E Smoke `PASS`（总计 `1m20s`）；
+    - `Ubuntu x64 (gcc)`（`ubuntu-26.04`，**GNU GCC 15.2.0**，`-Wall -Wextra -Werror`）：**15/15 CTest `PASS`**（`1.43s`）+ E2E Smoke `PASS`（总计 `2m19s`）；
+    - `macOS AppleClang (Ninja Release)`（`macos-26-arm64`，**AppleClang 21.0.0**，`-Wall -Wextra -Werror`）：**15/15 CTest `PASS`**（`5.46s`）+ E2E Smoke `PASS`（总计 `1m53s`）；
+    - `Windows x64 MSVC (Ninja / windows-latest)`（`windows-2025-vs2026`，**MSVC 19.52.37032.0**，`/W4 /WX`）：**15/15 CTest `PASS`**（`12.49s`）+ E2E Smoke `PASS`（总计 `3m15s`）；
+    - `Windows x64 MSVC (VS2022 / windows-2022)`（`windows-2022`，**MSVC 19.44.35230.0**，`/W4 /WX`）：**15/15 CTest `PASS`**（`11.49s`）+ E2E Smoke `PASS`（总计 `5m32s`）。
 - **Phase 4 端到端实跑结果**：
   - `genesis-import` + `genesis-audit`（真实 Genesis `world_release.exe` 输出）：`genesis_plate_pivot_isolated` 退出码 `0`（`CleanComparable`，`LevelB`，仅 `pivot_x_mm` 变化，`initial_alpha_abs_error <= 0.01 rad/s^2`）；`genesis_plate_pivot_density_confounded` 退出码 `16`（`MultipleDeclaredVariablesChanged`）；`genesis_plate_solver_failed`（`computation_failed`）退出码 `12`（`IncompleteEvidence`）；
   - `bundle-advise` / `bundle-signoff` / `tracedesk-export` / `export-case`：验证 AI 假说隔离、非人类签署拒收（退出码 `2`）、已签包导出 `decisions/decision-1.json`、失效包降级（退出码 `17` 且 `ownerDecision=null`）、篡改包拒导（退出码 `18`）以及订单簿与 Genesis 独立包重跑；
@@ -74,7 +81,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Config Release 
 - **Phase 2**：已完成独立只读复核（`PASS`）、获负责人正式接受并推送至 `origin/main`（`02e0589c10188abc9573c7793518472d6d936722`）。
 - **Phase 3**：已完成两轮独立只读复核（`PASS`）、获负责人正式接受并推送至 `origin/main`（`5db469a` + `f70ae8c`）。
 - **Phase 4**：已完成两轮独立只读复核（`PASS`）、获负责人正式接受并推送至 `origin/main`（`73cd2e1` + `300f5ba`）。
-- **Phase 5 独立只读复核与负责人决定**：经独立跨平台复核员（`tokless-reviewer`）完成全仓 76 文件 GCC/Clang `-Wall -Wextra -Werror` 静态审计、POSIX 分支逐行审查、CI/脚本校验及独立隔离构建实跑（15/15 CTest，45 用例 / 992 断言），结论 **`PASS_WITH_NON_BLOCKING_NOTES`（0 阻塞缺陷）**；其提出的 6 项非阻塞加固建议已全部采纳并完成复测；**负责人已正式接受 Phase 5 交付并授权在 `main` 上提交、推送至 `origin/main` 及跟踪首次三平台 GitHub Actions CI 实跑核验**。
+- **Phase 5 独立只读复核与负责人决定**：经独立跨平台复核员（`tokless-reviewer`）完成全仓 76 文件静态审计、POSIX 分支逐行审查及隔离构建实跑（15/15 CTest），结论 **`PASS_WITH_NON_BLOCKING_NOTES`（0 阻塞缺陷）**，6 项非阻塞建议已落地复测；**负责人已正式接受 Phase 5 交付并授权提交、推送主线与实跑 CI 闭环修复**；推送后按授权完成 `c6915bb` 定向修复并在 GitHub Actions Run [`51492292163`](https://github.com/bliss-fox/ReplayDelta/actions/runs/51492292163) 上取得 **6/6 三平台全绿实证**。
 
 ## 四组只读对照探针（2026-12-18 基线，未修改）
 
@@ -91,12 +98,14 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Config Release 
 
 - **真实物理断电与并发写者**：Phase 2A 实测覆盖单写者进程提交前 `_Exit(41)`、提交后回执前 `_Exit(42)` 与提交失败停流围栏重建，未覆盖硬件掉电 fsync 撕裂、多写者竞争或跨进程外部消息投递协议。
 - **跨仓库真实联调**：Phase 4 已在 ReplayDelta 侧无侵入接入真实 Genesis `world_release.exe` JSON 输出并导出符合 TraceDesk v0.2 契约的原子审查目录，未修改外部 Genesis / TraceDesk 仓库，也未运行跨仓桌面端端到端集成测试。
-- **平台与输入边界**：压缩 MCAP（Zstd / LZ4 已显式禁用）、部分撤单（`Cancel qty_lots > 0` 拒收）、市价单 / 止损单；Linux（GCC/Clang）与 macOS（AppleClang）的 POSIX 源码、预设与 GitHub Actions CI 工作流已编写并静态审计，但**尚待推送后在真实 Linux/macOS CI 运行器上首次实跑确认**（本机仅具备 Windows x64 MSVC 工具链）。
+- **平台与输入边界**：压缩 MCAP（Zstd / LZ4 已显式禁用）、部分撤单（`Cancel qty_lots > 0` 拒收）、市价单 / 止损单；跨平台实跑已覆盖 Windows x64（VS2022 & VS2026）、Linux x64（GCC 15 & Clang 21）与 macOS ARM64（AppleClang 21），未覆盖 Linux ARM64 或 Windows ARM64 原生运行器。
 
 ## 下一项可操作结果与停点
 
-1. **推送后核实三平台真实 CI**：推送至 `origin/main` 后，通过 GitHub Actions（`gh run watch`）核实 `hygiene`、`windows-msvc`（Ninja / VS2022）、`linux`（`gcc` / `clang`）与 `macos`（AppleClang）全部绿灯；如真实 Linux/macOS 运行器暴露编译或运行偏差，按已授权范围即时修复并重新验证。
-2. **后续演进（另需负责人立项授权）**：待三平台 CI 全绿后，按负责人决定决定保持现状收口，或另立后续阶段（例如标签发布 Release、硬件/并发专项验证，或在各外部仓库单独授权下的跨仓联调）。
+1. **当前阶段已完整收口**：Phase 1–5 代码、测试、文档与三平台 6/6 GitHub Actions CI 实跑均已验证通过并推送主线；无未决阻塞，无未提交改动。
+2. **后续可选方向（均需负责人另行立项与授权）**：
+   - 打首个里程碑标签 / 发布 GitHub Release（例如 `v0.5.0`）；
+   - 启动专项深化（硬件掉电/多写者并发压测、压缩 MCAP 支持、或按各外部仓库独立授权推进 Genesis / TraceDesk 跨仓实机联调）。
 
 <a id="update"></a>
 

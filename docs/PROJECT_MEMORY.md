@@ -13,6 +13,9 @@
 2. **GCC/Clang 严苛头文件与静态 SQLite 链接边界**
    - **观察**：MSVC 会传递包含部分标准头（如 `<cstdint>`），且 Windows 链接静态 `sqlite3.c` 无需额外库，而 Linux GCC 13/14 要求显式 `#include <cstdint>` 且链接 `Threads::Threads` 与 `${CMAKE_DL_LIBS}`（`-lpthread -ldl`）。
    - **取舍**：在 [CMakeLists.txt](../CMakeLists.txt) 显式启用 `find_package(Threads REQUIRED)` 并链接 `sqlite3_amalgamation`，对 `liquibook_adapter.cpp` 在非 MSVC 对称隔离 `-Wno-unused-result`，全自研目标继续强制 `-Wall -Wextra -Werror`；同时在测试中引入 C++20 `std::u8string` 路径桥接（`path_from_utf8`/`path_to_utf8`）规避 Windows ANSI 代码页下的非 ASCII 路径乱码。
+3. **三平台真实 GitHub Actions 运行器暴露的编译与镜像边界（Run `51489946647` → `51492292163`）**
+   - **观察**：① 静态审计虽覆盖头文件与多数规则，但在真实 `ubuntu-26.04`（GCC 15.2.0 / Clang 21.1.8）与 `macos-26-arm64`（AppleClang 21.0.0）下，`-Wall -Wextra -Werror` 命中了 MSVC `/W4` 未报错的 `src/core/src/model/json_codecs.cpp:48` 匿名命名空间未使用辅助函数 `require_bool`（`-Werror=unused-function`）；② GitHub Actions 的 `windows-latest` 已迁移至 `windows-2025-vs2026`（MSVC 19.52），不再预装 `Visual Studio 17 2022`，导致 `-Generator VS2022` 配置失败。
+   - **取舍**：提交 [`c6915bb`](https://github.com/bliss-fox/ReplayDelta/commit/c6915bbdde2855abdf5088b712e7a1a6157716ab) 删除未被引用的 `require_bool`（零语义变更），并将 CI 的 `VS2022` 矩阵固定到 `windows-2022`（同时保留 `Ninja` 运行在 `windows-latest` / VS2026），在 Run [`51492292163`](https://github.com/bliss-fox/ReplayDelta/actions/runs/51492292163) 上实现五套编译器（MSVC 19.44/19.52、GCC 15.2、Clang 21.1.8、AppleClang 21.0.0）与 `Hygiene` 共 6/6 全绿实测。**教训**：跨平台零警告声明必须以真实非 Windows 编译器实跑为最终证据，静态审查只能作前置防线。
 
 ## 2026-12-24 · Phase 4（真实 Genesis 产物桥接、TraceDesk v0.2 导出与双路径性能基线）实证观察
 
