@@ -4,6 +4,20 @@
 
 这里保留会影响下一次实现选择的观察、取舍和重审条件。[四组实验](../experiments/README.md)各自独立。由实验推导的架构仍属[设计提案](design.md)，实施范围查当前交接。
 
+## 2026-12-24 · Phase 6（多步物理时序、多速率控制时序与 TraceDesk 真机桥接）工程取舍
+
+在 `v0.5.0` 基线 [`adfeca2`](https://github.com/bliss-fox/ReplayDelta/commit/adfeca25afd4c1aaf94cd1a53b6e7364fe9d3f02) 上落地 Phase 6（本地任务分支 `agy/phase6-genesis-tracedesk-interop`）并经两轮独立对抗复核与真实 `TraceDesk/client/dist/core/domain.js` 实测后，保留以下关键反例与设计取舍：
+
+1. **Chrono 多步 `snapshots` 的无溢出标度差与“绝不编造容差”边界**
+   - **观察**：真实 `plate.json` 81 帧 Chrono 快照的 `rotation_wxyz` 与 `omega_rad_s` 标度差可达 22 位，直接用 `int64_t` 对齐减法会溢出；同时原始运动状态分量在 `world_release` 输出中并不附带 Genesis 声明容差，不能由 ReplayDelta 臆造容差阈值；且若仅按指标名覆盖 `final_metrics` 或仅遍历带 `time_us` 步骤，会导致“无时间戳第 1 步超容差被后续有时间戳第 2 步掩盖”的漏洞。
+   - **取舍**：[exact_decimal.cpp](../src/adapters/genesis/src/exact_decimal.cpp) 新增任意标度无溢出十进制字符串运算（保留原 `int64` `Parse` 边界不破坏既有回归）；[genesis_trace_auditor.cpp](../src/adapters/genesis/src/genesis_trace_auditor.cpp) 在第 4.2 节逐条核验全部 `PhysicsMetricSample` 的合法十进制与声明容差，并要求 `LevelC_CheckpointResume` 时序轨迹强制携带 `checkpoint_time_us`，在边界 `k==0` 对任何分歧（时间戳/缺指标/数值差）均置 `checkpoint_boundary_matched=false`。
+2. **多速率控制时序与独立功/能核算的反掩盖与步号安全上限**
+   - **观察**：在 `control-timing.md` 反例中，执行器提前 1 步（`step=16` vs `17`）仍可保持终态均为 `idle` 且功/能残差 $r_E$ 落在预算内；同时单侧丢命令、同 `command_key` 重复记录、以及 `uint64_t` 步号回绕或有符号 `int64_t` 差值溢出均可能把真实缺陷掩盖为退出码 `0` 或触发 UBSan。
+   - **取舍**：[control_timing_auditor.cpp](../src/adapters/genesis/src/control_timing_auditor.cpp) 强制双向命令存在性与 `issued_step` 一致性检查，拒绝重复 `RunHeader`/`EnergyBalanceSample`/命令键，采用与 JS `Number.isSafeInteger` 对齐的步号上限 `2^53 - 1` 与无符号幅值差计算，并以 `std::optional<uint64_t>` 消除 `-1` 哨兵碰撞。
+3. **TraceDesk 客户端 `domain.ts:decode()` 真实桥接边界**
+   - **观察**：实测对接真实 `TraceDesk/client/dist/core/domain.js` 暴露两处微妙契约：① 单条轨迹含多命令时若复用同一 `run_id`，`TraceDesk` 会将其判为同 ID 异文碰撞（`collisions`）；② `issued`/`step` 超过 `Number.MAX_SAFE_INTEGER`（`2^53 - 1`）会被 `decode()` 拒收，且若校验放在落盘之后会残留半写目录。
+   - **取舍**：[control_timing_auditor.cpp](../src/adapters/genesis/src/control_timing_auditor.cpp) 在多命令或双侧同 `run_id` 时在 48 字符内确定性消歧 `td_obs.id`（单命令异 ID 保持原 `run_id` 不变）；[tracedesk_exporter.cpp](../src/protocols/tracedesk/src/tracedesk_exporter.cpp) 将 `Genesis/runs.json` 全量校验（含 `<= 9007199254740991`）前置到写入任何合同文件之前，杜绝半写污染。
+
 ## 2026-12-24 · `v0.5.0` 发布工程、Sanitizer 隔离与跨平台 CI 运行器观察
 
 在 Phase 5 基线 [`8fabc4b`](https://github.com/bliss-fox/ReplayDelta/commit/8fabc4b49fbabe8d8482617b426f4fd2f453b545) 上完成 `v0.5.0` 发布工程（`66ac6d9`、`b6838ec`、`b22aa66`）并实跑 GitHub Actions CI 与 Release 工作流（Run [`51576485651`](https://github.com/bliss-fox/ReplayDelta/actions/runs/51576485651)）后，保留以下工程取舍与防坑观察：
