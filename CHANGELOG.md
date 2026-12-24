@@ -2,6 +2,30 @@
 
 All notable changes to ReplayDelta are documented in this file.
 
+## [v0.6.0] - 2026-12-24
+
+Cross-project interoperability milestone (Phase 6 / Tier B), adding multi-step physical trajectory auditing & `LevelC` checkpoint-resume verification for authentic Genesis Chrono snapshots, a multirate control-timing & exact work-energy residual auditor, a real `TraceDesk` client `Genesis/runs.json` decode bridge, and one-command `genesis-pipeline` orchestration — with zero new third-party dependencies and zero modifications to `experiments/`.
+
+### Added
+
+- **Phase 6A — Overflow-Free Exact Decimal, Multi-Step Chrono Snapshots & `LevelC` Checkpoint-Resume Audit**
+  - Arbitrary-scale exact base-10 string arithmetic (`DecimalNormalize`, `DecimalCompare`, `DecimalAdd`, `DecimalSubtract`, `DecimalAbsDiff`) in `ExactDecimal`, handling 22+ digit scale differences in Chrono snapshots without `int64` overflow.
+  - Opt-in `genesis-import --include-snapshots` ingesting authentic 81-frame `world_release` Chrono snapshots (`time_us`, `omega_rad_s`, `com_m`, `velocity_m_s`, `rotation_wxyz`) without fabricating Genesis tolerances, plus credential-gated `--level LevelC --checkpoint-ref <id> --checkpoint-time-us <T>`.
+  - Full-sample tolerance validation across all `PhysicsMetricSample` records (preventing mid-trajectory or mixed untimed/timed tolerance masking), step-boundary chunk digests, earliest physical divergence localization (`first_divergent_step` at `time_us=250 us` on authentic `plate.json`), and strict `LevelC` checkpoint boundary and suffix drift auditing.
+- **Phase 6B — Multirate Control-Timing & Independent Work-Energy Residual Auditor (`timing-audit`)**
+  - New `ControlTimingAuditor` (`rd.timing.case.v1` / `rd.timing.trace.v1` / `rd.timing.report.v1`) and 5 frozen cases under `cases/phase6_timing/` implementing the joint architecture from `control-timing.md` and `TraceDesk/examples/timing.md`.
+  - Independent non-masking evaluation of discrete actuator effective steps and exact work-energy residual ($r_E = W_{\text{drive}} - W_{\text{load}} - \Delta E_{\text{mech}}$): early actuation (`step=16` vs `17`) with identical terminal state and clean energy still fails with `TimingViolated` (exit `14`); compliant timing with exceeded energy residual fails with `EnergyBalanceViolated` (exit `14`); omitted commands or `step=null` observations fail with `IncompleteEvidence` (exit `12`); reordered external inputs suspend version attribution (exit `11`) while preserving single-side timing violations; `command` vs `command+step` comparator sensitivity is explicitly surfaced; step bounds strictly enforce `<= 2^53 - 1` (`Number.MAX_SAFE_INTEGER`) with zero signed-overflow UB.
+- **Phase 6C — Real `TraceDesk` Client `Genesis/runs.json` Bridge & One-Command `genesis-pipeline`**
+  - `tracedesk-export` now atomically emits `Genesis/runs.json` (`schema: 1`, `closed: true`, disambiguated observation IDs, preflight-validated against `TraceDesk/client/src/core/domain.ts:decode()` before writing any files) alongside `ReplayDelta/matcher.json` and v0.2 review-contract artifacts, verified directly against `TraceDesk/client/dist/core/domain.js`.
+  - `export-case` now packages `rd.timing.case.v1` standalone cases cleanly.
+  - New `genesis-pipeline` CLI command orchestrating `genesis-import` → `genesis-audit` → `bundle-pack` → optional `advise`/`signoff` → `tracedesk-export` → optional `export-case` with exact exit-code propagation and `pipeline_summary.json`.
+- **Testing**: Added 3 new CTest suites (`replaydelta.phase6a`, `replaydelta.phase6b`, `replaydelta.phase6c`), bringing total verified coverage to **18 CTest suites (52 test cases / 1250 assertions)**.
+
+### Known Scope Boundaries
+
+- Hardware power-loss `fsync` tearing, multi-writer concurrency, and external side-effect delivery protocols remain outside v0.6.0 scope.
+- Compressed MCAP (Zstd/LZ4), partial cancels (`Cancel qty_lots > 0`), market/stop orders, and cross-repository source changes to external `Genesis` / `TraceDesk` repositories remain outside v0.6.0 scope.
+
 ## [v0.5.0] - 2026-12-24
 
 First cross-platform milestone release of the C++20 `replaydelta` engine and CLI (Phases 1–5), verified across Windows x64, Ubuntu x64, and macOS ARM64 with 43 SHA-256-locked offline dependencies and zero modifications to the original `experiments/` baseline probes.
