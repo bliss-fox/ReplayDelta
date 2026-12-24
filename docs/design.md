@@ -4,9 +4,9 @@
 
 **先写下想检验的判断，再决定哪些条件应当固定、哪些可以改变、哪些结果值得观察。** 同一份轨迹可以用于不同的提问，每次提问都有自己的比较条件。
 
-> **实现状态注释（2026-12-24）**：本文档中的 Phase 1（“四笔订单报告”原型）与 Phase 2（`2A` 静态 SQLite `3.50.4` WAL 单写者恢复与 100 笔同价买单验收、`2B` 完整命令边界分块摘要与单源偏序 DAG 依赖保持缩减、`2C` 反事实按余量比例分配 `#exploration` 与外部反馈隔离声明）均已验收并推送至 `origin/main`；现按授权推进 Phase 3（Genesis 只读轨迹与条件隔离审计、TraceDesk 五元组证据包与失效护栏）。最新状态见[当前交接](CURRENT_HANDOFF.md)。
+> **实现状态注释（2026-12-24）**：本文档中的 Phase 1（“四笔订单报告”原型）、Phase 2（`2A` SQLite WAL 单写者恢复与百单验收、`2B` 分块摘要与 DAG 缩减、`2C` Pro-Rata 比例分配探索 `#exploration`）与 Phase 3（Genesis 只读四维轨迹与“支点 vs 负载”因果隔离审计 `#integration`、TraceDesk 五元组证据包与 6 条件自动失效护栏）均已通过双生成器全量测试、独立只读复核（`PASS`）并获负责人验收推送至 `origin/main`。最新状态见[当前交接](CURRENT_HANDOFF.md)。
 
-目前有[四组独立实验](../README.md#run)。下文是 C++20 引擎的拟议产品与技术蓝图。Phase 1 与 Phase 2 均已验收交付，Phase 3 跨进程只读证据协议正在克制推进。
+目前有[四组独立实验](../README.md#run)与完整的 C++20 引擎/CLI 实装（Phase 1–3 已验收交付，跨外部仓库联调另按各仓授权进行）。
 
 ## 从一个问题到一份别人能接着做的实验
 
@@ -112,3 +112,15 @@
 3. **TraceDesk 组织复核。** 把反例、各次试验的适用条件和仍有争议的断言交给负责人。旧试验保留旧结论，补验形成新的判断。采纳权和签署权仍归原项目。
 
 这项设想比首个只读适配更远。三个项目各自可以独立使用。若现有脚本更容易复核，保留简单的报告交换即可。
+
+### 跨进程文件协议与 CLI 退出码契约（Phase 3A / 3B）
+
+| 退出码 | 语义归属 | 典型裁决 / 状态 |
+| ---: | --- | --- |
+| `0` | 核验通过 / 可比无违例 | `CleanComparable`（Genesis 审计）、`Valid`（TraceDesk 证据包） |
+| `2` | 预检失败 / 契约违规 | `PreflightError`（如 `PhysicalUnitMismatch`、`QualificationLevelInsufficient`、`QualificationCredentialMissing`、`QualificationLevelUpgradeForbidden`、`BuildIdConflict`） |
+| `12` | 证据不完整（缺证区间） | `IncompleteEvidence`（截断行、空轨迹、缺失 `StepEndMarker`、缺失 `PhysicsMetricSample` 或固定条件参数/字段缺失） |
+| `14` | 规则违例 / 超出声明容差 | `StaleWritebackViolated`（旧代次或已撤销四维键非法写回）、`PhysicsToleranceExceeded`（超出 Genesis 声明精确十进制容差） |
+| `16` | 控制变量隔离破坏（暂停单因归因） | `MultipleDeclaredVariablesChanged`（多参数同时变化）、`FixedConditionViolated`（`pinned_parameters` 变动、`RunHeader` 初态/驱动/求解设置分歧或偏离 `expected_varied_parameter`） |
+| `17` | 关键条件变更导致旧证据失效 | `StaleInvalidatedForNewCondition`（6 项 `ConditionSnapshot` 任一变更触发自动失效，禁止沿用旧签署） |
+| `18` | 证据包完整性或签署绑定遭篡改 | `TamperedEvidence`（`bundle_core_sha256`、`condition_fingerprint`、五元组/定位器、文件 SHA-256 或报告语义交叉校验不通过；无论已签署或未签署均拦截，并禁止对篡改/失效包执行 `Approved` 或 `Rejected` 签署） |

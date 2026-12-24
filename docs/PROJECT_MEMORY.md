@@ -4,6 +4,21 @@
 
 这里保留会影响下一次实现选择的观察、取舍和重审条件。[四组实验](../experiments/README.md)各自独立。由实验推导的架构仍属[设计提案](design.md)，实施范围查当前交接。
 
+## 2026-12-24 · Phase 3（Genesis 只读轨迹与 TraceDesk 证据包）克制落地与设计取舍
+
+在 Phase 2 推送基线 [`02e0589`](https://github.com/bliss-fox/ReplayDelta/commit/02e0589c10188abc9573c7793518472d6d936722) 上落地 Phase 3（`replaydelta_genesis` 与 `replaydelta_tracedesk`）后，保留以下核心克制边界与实现取舍：
+
+1. **拒绝重型通用插件层与外部中间件，坚持纯版本化文件协议**
+   - **观察**：第二领域（Genesis 离散四维因果 + 物理指标）与订单簿共享的是“条件冻结、缺证标记、防篡改报告与五元组交接”，而非撮合内部数据结构。
+   - **取舍**：`replaydelta_core` 零修改、零领域业务公式；新增 [replaydelta_genesis](../src/adapters/genesis/src/genesis_trace_auditor.cpp) 与 [replaydelta_tracedesk](../src/protocols/tracedesk/src/evidence_bundle.cpp) 仅依赖 `replaydelta_core`（零新增第三方依赖），通过 `rd.genesis.case.v1` / `rd.genesis.trace.v1` / `rd.tracedesk.bundle.v1` 文件契约跨进程协作。
+   - **重审条件**：仅当真实外部项目接入并实证“准备案例 + 维护适配 + 复核总耗时”显著优于临时脚本时，才继续扩展协议字段；否则收敛维持当前最小边界。
+
+2. **物理容差采用精确十进制定点算术，严禁隐式单位换算、缺证放过与资质混同**
+   - **取舍**：[exact_decimal.cpp](../src/adapters/genesis/src/exact_decimal.cpp) 以 `(int64_t mantissa, uint32_t scale)` 与无溢出数量级比较精确计算 `|actual - target| <= tolerance_abs`，避免 `100.3 - 100.1 > 0.2` 的浮点漂移与高标度对齐溢出误报；两侧单位不同（如 `kg` vs `g`）直接以 `PhysicalUnitMismatch`（退出码 `2`）拒绝；三级验证资质（`LevelA`/`LevelB`/`LevelC`）严格校验初态与 `checkpoint_ref` 凭据，禁止无凭据自报升格；`pinned_parameters`、`RunHeader` 固定条件（`initial_state_id`/`drive_profile`/`solver_settings`/`checkpoint_ref`）与 `expected_varied_parameter` 被破坏即报 `FixedConditionViolated`（退出码 `16`），单侧缺失 `PhysicsMetricSample` 或空轨迹即报 `IncompleteEvidence`（退出码 `12`）。
+
+3. **TraceDesk 五元组证据包：打包即固化核心摘要、6 条件自动失效与 AI/人签署不可越界**
+   - **取舍**：[evidence_bundle.cpp](../src/protocols/tracedesk/src/evidence_bundle.cpp) 在 `PackFromFiles` 阶段即校验不得高于源报告 `effective_qualification_level` 且拒绝构建 ID 冲突，同时持久化覆盖五元组、资质、源裁决、条件与定位器的 `bundle_core_sha256`（未签署阶段篡改亦触发 `TamperedEvidence` 退出码 `18`）；AI `AdvisoryHypothesis` 固定隔离在非权威数组；`RecordHumanSignoff` 强制拦截 `signer_kind != "human_engineer"` 且对已篡改或已失效证据包无条件拒绝 `Approved` 与 `Rejected` 签署；任何 1 项关键条件变更均自动降级为 `StaleInvalidatedForNewCondition`（退出码 `17`）。
+
 ## 2026-12-23 · Phase 2（2A / 2B / 2C）实现实证与关键取舍
 
 在 Phase 1 推送基线 [`e8ec78e`](https://github.com/bliss-fox/ReplayDelta/commit/e8ec78efd911e31dd705b234d6dad4a87834e148) 上顺序落地 Phase 2A（SQLite 单写者恢复）、Phase 2B（分块摘要与 DAG 缩减）与 Phase 2C（Pro-Rata 规则探索）后，以下实证观察记录为长期取舍：
