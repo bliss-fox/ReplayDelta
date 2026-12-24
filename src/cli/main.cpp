@@ -1,5 +1,6 @@
 #include "phase2_commands.hpp"
 #include "phase3_commands.hpp"
+#include "phase4_commands.hpp"
 #include "process_runner.hpp"
 
 #include "replaydelta/adapters/orderbook/liquibook_adapter.hpp"
@@ -83,9 +84,15 @@ void print_top_usage(std::ostream& os) {
      << "  replaydelta recovery-demo --out-dir <dir>\n"
      << "  replaydelta chunk-diff --baseline <a.jsonl> --candidate <b.jsonl> [--chunk-size <N>=256] --out-dir <dir>\n"
      << "  replaydelta reduce --case <case.json> [--preserve-convergence] [--max-reruns <N>=200] --out-dir <dir>\n"
+     << "  replaydelta genesis-import (--world <run.json> | --baseline-world <a.json> --candidate-world <b.json>) [--baseline-rev <N>=1] [--candidate-rev <N>=2] [--pinned <k1,k2,...>] [--expected-varied <param>] [--level <LevelA|LevelB>] --out-dir <dir>\n"
      << "  replaydelta genesis-audit --case <genesis_case.json> --out-dir <dir>\n"
      << "  replaydelta bundle-pack --case <case.json> --report <report.json> --policy-id <id> --level <LevelA|LevelB|LevelC> [--conditions <cond.json>] --out <bundle.json>\n"
-     << "  replaydelta bundle-verify --bundle <bundle.json> [--case <case.json>] [--report <report.json>] [--new-conditions <cond.json>] [--out-dir <dir>]\n";
+     << "  replaydelta bundle-advise --bundle <in.json> --author-id <id> --summary <text> [--next-check <text>] [--timestamp <utc>] [--out <out.json>]\n"
+     << "  replaydelta bundle-signoff --bundle <in.json> --signer-kind <human_engineer> --signer-id <id> --decision <Approved|Rejected> [--note <text>] [--timestamp <utc>] [--active-conditions <cond.json>] [--out <out.json>]\n"
+     << "  replaydelta bundle-verify --bundle <bundle.json> [--case <case.json>] [--report <report.json>] [--new-conditions <cond.json>] [--out-dir <dir>]\n"
+     << "  replaydelta tracedesk-export --bundle <bundle.json> --case <case.json> --report <report.json> --out-dir <td_dir> [--matcher-key <command|command+step>] [--new-conditions <cond.json>]\n"
+     << "  replaydelta export-case --case <case.json> [--report-dir <dir>] [--bundle <bundle.json>] --out-dir <pkg_dir>\n"
+     << "  replaydelta bench [--orders <N>=2000] [--warmup <W>=200] [--recoverable-orders <M>=200] [--seed <S>=20261224] [--memory-only] --out-dir <dir>\n";
 }
 
 bool parse_strict_int(std::string_view s, int& out) {
@@ -1011,14 +1018,32 @@ int main() {
   if (subcmd == "reduce") {
     return handle_reduce(args);
   }
+  if (subcmd == "genesis-import") {
+    return handle_genesis_import(args);
+  }
   if (subcmd == "genesis-audit") {
     return handle_genesis_audit(args);
   }
   if (subcmd == "bundle-pack") {
     return handle_bundle_pack(args);
   }
+  if (subcmd == "bundle-advise") {
+    return handle_bundle_advise(args);
+  }
+  if (subcmd == "bundle-signoff") {
+    return handle_bundle_signoff(args);
+  }
   if (subcmd == "bundle-verify") {
     return handle_bundle_verify(args);
+  }
+  if (subcmd == "tracedesk-export") {
+    return handle_tracedesk_export(args);
+  }
+  if (subcmd == "export-case") {
+    return handle_export_case(args);
+  }
+  if (subcmd == "bench") {
+    return handle_bench(args);
   }
 
   std::cerr << "Unknown subcommand: " << subcmd << "\n";

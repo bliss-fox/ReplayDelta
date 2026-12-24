@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ReplayDelta VERSION 0.3.0 LANGUAGES C CXX)
+project(ReplayDelta VERSION 0.4.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -199,6 +199,7 @@ replaydelta_apply_strict_flags(replaydelta_recovery)
 add_library(replaydelta_genesis STATIC
   src/adapters/genesis/src/exact_decimal.cpp
   src/adapters/genesis/src/genesis_trace_auditor.cpp
+  src/adapters/genesis/src/genesis_world_importer.cpp
 )
 target_include_directories(replaydelta_genesis PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src/adapters/genesis/include"
@@ -211,6 +212,7 @@ replaydelta_apply_strict_flags(replaydelta_genesis)
 
 add_library(replaydelta_tracedesk STATIC
   src/protocols/tracedesk/src/evidence_bundle.cpp
+  src/protocols/tracedesk/src/tracedesk_exporter.cpp
 )
 target_include_directories(replaydelta_tracedesk PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src/protocols/tracedesk/include"
@@ -221,10 +223,25 @@ target_link_libraries(replaydelta_tracedesk
 )
 replaydelta_apply_strict_flags(replaydelta_tracedesk)
 
+add_library(replaydelta_bench STATIC
+  src/bench/src/dual_path_benchmark.cpp
+)
+target_include_directories(replaydelta_bench PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/bench/include"
+)
+target_link_libraries(replaydelta_bench
+  PUBLIC
+    replaydelta_core
+    replaydelta_orderbook
+    replaydelta_recovery
+)
+replaydelta_apply_strict_flags(replaydelta_bench)
+
 add_executable(replaydelta_cli
   src/cli/process_runner.cpp
   src/cli/phase2_commands.cpp
   src/cli/phase3_commands.cpp
+  src/cli/phase4_commands.cpp
   src/cli/main.cpp
 )
 set_target_properties(replaydelta_cli PROPERTIES OUTPUT_NAME "replaydelta")
@@ -235,6 +252,7 @@ target_link_libraries(replaydelta_cli PRIVATE
   replaydelta_recovery
   replaydelta_genesis
   replaydelta_tracedesk
+  replaydelta_bench
 )
 replaydelta_apply_strict_flags(replaydelta_cli)
 
@@ -249,6 +267,9 @@ add_executable(replaydelta_tests
   tests/test_phase2c_pro_rata.cpp
   tests/test_phase3a_genesis_adapter.cpp
   tests/test_phase3b_tracedesk_bundle.cpp
+  tests/test_phase4a_genesis_world_import.cpp
+  tests/test_phase4b_tracedesk_export_and_package.cpp
+  tests/test_phase4c_dual_path_bench.cpp
 )
 target_include_directories(replaydelta_tests PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/tests"
@@ -260,6 +281,7 @@ target_link_libraries(replaydelta_tests PRIVATE
   replaydelta_recovery
   replaydelta_genesis
   replaydelta_tracedesk
+  replaydelta_bench
   Catch2WithMain
 )
 target_compile_definitions(replaydelta_tests PRIVATE
@@ -280,4 +302,7 @@ add_test(NAME replaydelta.phase2b COMMAND replaydelta_tests "[phase2b]")
 add_test(NAME replaydelta.phase2c COMMAND replaydelta_tests "[phase2c]")
 add_test(NAME replaydelta.phase3a COMMAND replaydelta_tests "[phase3a]")
 add_test(NAME replaydelta.phase3b COMMAND replaydelta_tests "[phase3b]")
+add_test(NAME replaydelta.phase4a COMMAND replaydelta_tests "[phase4a]")
+add_test(NAME replaydelta.phase4b COMMAND replaydelta_tests "[phase4b]")
+add_test(NAME replaydelta.phase4c COMMAND replaydelta_tests "[phase4c]")
 add_test(NAME replaydelta.all COMMAND replaydelta_tests)
