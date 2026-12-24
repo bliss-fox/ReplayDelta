@@ -170,8 +170,8 @@ jobs:
           "$EXE" bench --orders 200 --warmup 20 --memory-only --out-dir build/ci-e2e-san/bench
 
   macos:
-    name: macOS AppleClang (Ninja Release)
-    runs-on: macos-latest
+    name: macOS AppleClang (macos-15 / Ninja Release)
+    runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
