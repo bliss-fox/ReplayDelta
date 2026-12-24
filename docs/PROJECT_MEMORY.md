@@ -4,6 +4,16 @@
 
 这里保留会影响下一次实现选择的观察、取舍和重审条件。[四组实验](../experiments/README.md)各自独立。由实验推导的架构仍属[设计提案](design.md)，实施范围查当前交接。
 
+## 2026-12-24 · Phase 5（跨平台 POSIX 移植与三平台 GitHub Actions CI）工程取舍
+
+在 Phase 4 推送基线 [`300f5ba`](https://github.com/bliss-fox/ReplayDelta/commit/300f5ba8669303a2d4fe24102c992a7d27ad5d94) 上补齐 POSIX 跨平台支持与三平台 CI 后，保留以下移植边界与取舍：
+
+1. **零 Shell 注入的 POSIX 子进程模型与 `fork()` 前缓冲冲洗**
+   - **取舍**：[process_runner.cpp](../src/cli/process_runner.cpp) 与 [test_helpers.hpp](../tests/test_helpers.hpp) 在 POSIX 平台采用预分配参数数组 + `std::fflush(nullptr)` + `fork()` + `execv()` + `EINTR` 安全 `waitpid()`，严禁使用 `system()`/`popen()` 拼接 Shell 字符串；macOS 使用 `_NSGetExecutablePath` + `weakly_canonical`，Linux 使用动态扩容 `readlink("/proc/self/exe")`；Windows 保持 `CommandLineToArgvW` + `CreateProcessW` 全路径 Unicode 支持零退化。
+2. **GCC/Clang 严苛头文件与静态 SQLite 链接边界**
+   - **观察**：MSVC 会传递包含部分标准头（如 `<cstdint>`），且 Windows 链接静态 `sqlite3.c` 无需额外库，而 Linux GCC 13/14 要求显式 `#include <cstdint>` 且链接 `Threads::Threads` 与 `${CMAKE_DL_LIBS}`（`-lpthread -ldl`）。
+   - **取舍**：在 [CMakeLists.txt](../CMakeLists.txt) 显式启用 `find_package(Threads REQUIRED)` 并链接 `sqlite3_amalgamation`，对 `liquibook_adapter.cpp` 在非 MSVC 对称隔离 `-Wno-unused-result`，全自研目标继续强制 `-Wall -Wextra -Werror`；同时在测试中引入 C++20 `std::u8string` 路径桥接（`path_from_utf8`/`path_to_utf8`）规避 Windows ANSI 代码页下的非 ASCII 路径乱码。
+
 ## 2026-12-24 · Phase 4（真实 Genesis 产物桥接、TraceDesk v0.2 导出与双路径性能基线）实证观察
 
 在 Phase 3 推送基线 [`f70ae8c`](https://github.com/bliss-fox/ReplayDelta/commit/f70ae8caf298ceb71628074a9c89c702f1412863) 上落地 Phase 4（4A/4B/4C/4D）后，新增以下关键实证与取舍记录：

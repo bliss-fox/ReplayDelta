@@ -11,9 +11,9 @@ I want people to feel free to question, take apart and change systems that have 
 > **Ultimately, I want to make tools that help other people become creators too.**<br>
 > [三个项目的共同愿景 / Our shared vision](docs/PROJECT_VISION.md#shared-vision)
 
-**现在可以试什么？**　完整的 **C++20 命令行引擎 `replaydelta`（Phase 1–4）** 与[四组独立原始探针](#run)均可在本地离线构建与复跑：涵盖四笔订单差分报告（区分输入重排、顺位/守恒违例与缺证未知）、静态 SQLite `3.50.4` WAL 单写者快照恢复（100 笔同价买单验收）、分块摘要与 DAG 缩减、按余量比例分配规则探索、真实 [Genesis](https://github.com/bliss-fox/Genesis) `world_release` JSON 只读摄取与因果隔离审计、[TraceDesk](https://github.com/bliss-fox/TraceDesk) 五元组证据包与 v0.2 原子审查导出、独立复现案例打包，以及双路径性能基准。真实硬件掉电、多写者并发、Linux/macOS 工具链实测与跨仓库源码改动仍在范围之外。
+**现在可以试什么？**　完整的 **C++20 命令行引擎 `replaydelta`（Phase 1–5）** 与[四组独立原始探针](#run)均可在本地离线构建与复跑：涵盖四笔订单差分报告（区分输入重排、顺位/守恒违例与缺证未知）、静态 SQLite `3.50.4` WAL 单写者快照恢复（100 笔同价买单验收）、分块摘要与 DAG 缩减、按余量比例分配规则探索、真实 [Genesis](https://github.com/bliss-fox/Genesis) `world_release` JSON 只读摄取与因果隔离审计、[TraceDesk](https://github.com/bliss-fox/TraceDesk) 五元组证据包与 v0.2 原子审查导出、独立复现案例打包、双路径性能基准，以及跨平台 POSIX 移植与三平台 GitHub Actions CI 工作流。真实硬件掉电、多写者并发、Linux/macOS 真机 CI 首跑实证与跨仓库源码改动仍在待验或范围之外。
 
-**What can I try today?**　Both the **C++20 `replaydelta` engine/CLI (Phases 1–4)** and the [four standalone original probes](#run) can be built and reproduced offline: four-order differential reporting (separating input reordering, priority/conservation violations, and missing evidence), static SQLite `3.50.4` WAL single-writer checkpoint recovery (100 same-price bids acceptance), chunked digests & DAG reduction, pro-rata rule exploration, read-only ingestion & causal isolation audit of real [Genesis](https://github.com/bliss-fox/Genesis) `world_release` JSON runs, [TraceDesk](https://github.com/bliss-fox/TraceDesk) 5-tuple evidence bundles & v0.2 atomic exports, standalone case packaging, and dual-path benchmarking. Hardware power-loss testing, multi-writer concurrency, Linux/macOS CI verification, and cross-repo code changes remain outside current scope.
+**What can I try today?**　Both the **C++20 `replaydelta` engine/CLI (Phases 1–5)** and the [four standalone original probes](#run) can be built and reproduced offline: four-order differential reporting (separating input reordering, priority/conservation violations, and missing evidence), static SQLite `3.50.4` WAL single-writer checkpoint recovery (100 same-price bids acceptance), chunked digests & DAG reduction, pro-rata rule exploration, read-only ingestion & causal isolation audit of real [Genesis](https://github.com/bliss-fox/Genesis) `world_release` JSON runs, [TraceDesk](https://github.com/bliss-fox/TraceDesk) 5-tuple evidence bundles & v0.2 atomic exports, standalone case packaging, dual-path benchmarking, and POSIX portability plus 3-OS GitHub Actions CI. Hardware power-loss testing, multi-writer concurrency, live Linux/macOS CI runs after push, and cross-repo code changes remain pending or outside current scope.
 
 [项目愿景 / Vision](docs/PROJECT_VISION.md) · [设计契约 / Design](docs/design.md) · [工程取舍 / Engineering notes](docs/engineering-notes.md) · [40 个开源项目 / Systems survey](docs/research.md)
 
@@ -105,7 +105,9 @@ $$
 仓库同时提供 **C++20 引擎与命令行工具 `replaydelta`**（离线锁定 43 份依赖，含 MCAP `2.2.0`、Liquibook `2.0.0`、SQLite `3.50.4`、`nlohmann/json` 与 `Catch2 v3`）以及保持零改动的**四组原始对照探针**。<br>
 The repository provides both the **C++20 `replaydelta` engine & CLI** (43 SHA-256-locked offline dependencies including MCAP `2.2.0`, Liquibook `2.0.0`, SQLite `3.50.4`, `nlohmann/json`, and `Catch2 v3`) and the unmodified **four standalone baseline probes**.
 
-### 快速构建与运行引擎 · Build & run `replaydelta` (Windows x64)
+### 快速构建与运行引擎 · Build & run `replaydelta` (Windows / Linux / macOS)
+
+Windows x64 (PowerShell + VS 2022 MSVC):
 
 ```powershell
 # 1. 准备并校验 43 份锁定依赖（支持 --download 在线拉取或 --local 离线镜像）
@@ -123,6 +125,13 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Config Release 
 .\build\ninja-release\replaydelta.exe bundle-pack --case build/e2e/plate_case/case.json --report build/e2e/plate_audit/genesis_report.json --policy-id policy.genesis.v1 --level LevelB --out build/e2e/bundle.json
 .\build\ninja-release\replaydelta.exe tracedesk-export --bundle build/e2e/bundle.json --case build/e2e/plate_case/case.json --report build/e2e/plate_audit/genesis_report.json --out-dir build/e2e/tracedesk_out
 .\build\ninja-release\replaydelta.exe bench --orders 2000 --warmup 200 --recoverable-orders 200 --out-dir build/e2e/bench
+```
+
+Linux / macOS (Bash + Ninja + GCC / Clang, CI workflow in [.github/workflows/ci.yml](.github/workflows/ci.yml)):
+
+```bash
+python3 scripts/prepare_deps.py --download --out-dir third_party/deps
+bash scripts/build.sh --config Release --deps-dir third_party/deps --build --test
 ```
 
 ### 四组原始对照探针 · Standalone baseline probes (`experiments/`, unmodified)

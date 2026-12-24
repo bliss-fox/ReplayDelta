@@ -4,9 +4,9 @@
 
 **先写下想检验的判断，再决定哪些条件应当固定、哪些可以改变、哪些结果值得观察。** 同一份轨迹可以用于不同的提问，每次提问都有自己的比较条件。
 
-> **实现状态注释（2026-12-24）**：本文档中的 Phase 1（“四笔订单报告”原型）、Phase 2（`2A` SQLite WAL 单写者恢复与百单验收、`2B` 分块摘要与 DAG 缩减、`2C` Pro-Rata 比例分配探索 `#exploration`）、Phase 3（Genesis 只读四维轨迹与“支点 vs 负载”因果隔离审计 `#integration`、TraceDesk 五元组证据包与 6 条件自动失效护栏）与 Phase 4（真实 Genesis `world_release` JSON 无侵入摄取、TraceDesk CLI 签署与 v0.2 原子审查导出、独立复现案例包、双路径性能基准及中英 `README.md` 同步）均已通过双生成器全量测试、独立只读复核（`PASS`）并获负责人验收推送至 `origin/main`。现按授权推进 Phase 5（跨平台 POSIX 移植与 GitHub Actions 三平台 CI）。最新状态见[当前交接](CURRENT_HANDOFF.md)。
+> **实现状态注释（2026-12-24）**：本文档中的 Phase 1（“四笔订单报告”原型）、Phase 2（`2A` SQLite WAL 单写者恢复与百单验收、`2B` 分块摘要与 DAG 缩减、`2C` Pro-Rata 比例分配探索 `#exploration`）、Phase 3（Genesis 只读四维轨迹与“支点 vs 负载”因果隔离审计 `#integration`、TraceDesk 五元组证据包与 6 条件自动失效护栏）、Phase 4（真实 Genesis `world_release` JSON 无侵入摄取、TraceDesk CLI 签署与 v0.2 原子审查导出、独立复现案例包、双路径性能基准及中英 `README.md` 同步）与 Phase 5（POSIX 跨平台子进程与路径层、Linux/macOS `CMakePresets.json` 与 `scripts/build.sh`、三平台 GitHub Actions CI 工作流）均已通过双生成器全量测试、独立只读复核（`PASS`）并获负责人验收推送至 `origin/main`；Linux/macOS 首次真实运行器构建以 GitHub Actions CI 实跑为准。最新状态见[当前交接](CURRENT_HANDOFF.md)。
 
-目前有[四组独立实验](../README.md#run)与完整的 C++20 引擎/CLI 实装（Phase 1–4 已验收推送，Phase 5 跨平台移植与三平台 CI 正在推进，跨外部仓库源码修改另按各仓授权进行）。
+目前有[四组独立实验](../README.md#run)与完整的 C++20 引擎/CLI 实装（Phase 1–5 已验收并推送主线，跨外部仓库源码修改另按各仓授权进行）。
 
 ## 从一个问题到一份别人能接着做的实验
 
