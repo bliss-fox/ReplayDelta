@@ -4,6 +4,19 @@
 
 这里保留会影响下一次实现选择的观察、取舍和重审条件。[四组实验](../experiments/README.md)各自独立。由实验推导的架构仍属[设计提案](design.md)，实施范围查当前交接。
 
+## 2026-12-24 · `v0.5.0` 发布工程、Sanitizer 隔离与跨平台 CI 运行器观察
+
+在 Phase 5 基线 [`8fabc4b`](https://github.com/bliss-fox/ReplayDelta/commit/8fabc4b49fbabe8d8482617b426f4fd2f453b545) 上完成 `v0.5.0` 发布工程（`66ac6d9`、`b6838ec`、`b22aa66`）并实跑 GitHub Actions CI 与 Release 工作流（Run [`51576485651`](https://github.com/bliss-fox/ReplayDelta/actions/runs/51576485651)）后，保留以下工程取舍与防坑观察：
+
+1. **Sanitizer 隔离边界与 C/C++ 编译器一致门禁**
+   - **取舍**：[CMakeLists.txt](../CMakeLists.txt) 的 `REPLAYDELTA_ENABLE_SANITIZERS` 对三份第三方静态库（`liquibook_simple`、`Catch2WithMain`、`sqlite3_amalgamation`）启用 `-fsanitize=address -fno-omit-frame-pointer` 以避免 C++ STL 容器溢出误报并屏蔽第三方 C/C++ 源码的 UBSan 噪音，而对全部 9 个自研目标强制 `-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all`；遇到 `MSVC` 或 `CMAKE_C_COMPILER_ID != CMAKE_CXX_COMPILER_ID` 直接 `FATAL_ERROR` 显式失败。[scripts/build.sh](../scripts/build.sh) 始终显式传 `ON`/`OFF` 并将 `--sanitizers` 默认隔离到 `build/<preset>-san` 防止缓存粘性。实跑 `Ubuntu x64 (clang ASan+UBSan Debug)`（`detect_leaks=1:halt_on_error=1:strict_string_checks=1`）15/15 CTest 与 E2E 烟雾零报错、零泄漏通过。
+2. **PowerShell 7 原生命令失败静默陷阱与 Release 产物前缀隔离**
+   - **观察**：在 `pwsh` 默认 `$PSNativeCommandUseErrorActionPreference = False` 下，`$ErrorActionPreference = "Stop"` 不会拦截 `pwsh -File scripts/build.ps1 ... -Build -Test` 的非零退出码；另在 `release.yml` 中若打包与合集产物共享 `release-*` 前缀，失败重跑会造成产物互相污染。
+   - **取舍**：[ci.yml](../.github/workflows/ci.yml) 与 [release.yml](../.github/workflows/release.yml) 每次调用原生命令后均显式校验 `if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }`；Release 产物严格分流为 `pkg-<platform>` 与 `audit-bundle-<version>`（`overwrite: true`），打包脚本增加 `COPYFILE_DISABLE=1` 与前置 `export LC_ALL=C`。
+3. **GitHub Actions `macos-latest` 容量拥堵与部署目标取舍**
+   - **观察**：`macos-latest`（指向 `macos-26-arm64`）在托管池高峰频繁出现 15 分钟未分配 runner 自动取消（`steps: []`），且使用最新主版本编译会限制旧版 macOS 用户运行发行二进制。
+   - **取舍**：在 `b6838ec` 将 [ci.yml](../.github/workflows/ci.yml) 与 [release.yml](../.github/workflows/release.yml) 固定到 `macos-15`（同时保留 [test_phase5_portability.cpp](../tests/test_phase5_portability.cpp) 兼容 `macos-15` / `macos-latest`），兼顾发行二进制向下兼容性与运行器池可用性；在 Run [`51576485651`](https://github.com/bliss-fox/ReplayDelta/actions/runs/51576485651) 中 3 分 42 秒完成三平台 5/5 全绿发布。
+
 ## 2026-12-24 · Phase 5（跨平台 POSIX 移植与三平台 GitHub Actions CI）工程取舍
 
 在 Phase 4 推送基线 [`300f5ba`](https://github.com/bliss-fox/ReplayDelta/commit/300f5ba8669303a2d4fe24102c992a7d27ad5d94) 上补齐 POSIX 跨平台支持与三平台 CI 后，保留以下移植边界与取舍：
