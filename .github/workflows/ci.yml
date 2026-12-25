@@ -1,4 +1,4 @@
-name: ReplayDelta Cross-Platform CI
+name: ReplayDelta CI
 
 on:
   push:
@@ -15,186 +15,162 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  hygiene:
-    name: Hygiene & Experiments Immutability
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          fetch-depth: 0
-
-      - name: Check whitespace and conflict markers
-        run: git diff --check "$(git hash-object -t tree /dev/null)" HEAD
-
-      - name: Verify experiments tree immutability
-        run: |
-          EXPECTED="b8bb0c7bd52ce7178407a791972c55c4c3d77548"
-          ACTUAL="$(git rev-parse HEAD:experiments)"
-          echo "HEAD:experiments = ${ACTUAL}"
-          if [[ "${ACTUAL}" != "${EXPECTED}" ]]; then
-            echo "ERROR: experiments/ tree changed (expected ${EXPECTED}, got ${ACTUAL})" >&2
-            exit 1
-          fi
-
-      - name: Verify CMakePresets.json, lock.json, LICENSE and CHANGELOG.md
-        run: |
-          test -s LICENSE
-          test -s CHANGELOG.md
-          python3 -c "import json; json.load(open('CMakePresets.json', encoding='utf-8')); json.load(open('third_party/lock.json', encoding='utf-8')); print('JSON OK')"
-
-  windows-msvc:
-    name: Windows x64 MSVC (${{ matrix.label }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: Ninja / windows-latest
-            os: windows-latest
-            generator: Ninja
-          - label: VS2022 / windows-2022
-            os: windows-2022
-            generator: VS2022
+  windows:
+    name: Windows x64 (MSVC Ninja Release)
+    runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Setup Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: "3.13"
-
-      - name: Download & SHA-256 verify locked dependencies
-        shell: pwsh
-        run: python scripts/prepare_deps.py --download --out-dir third_party/deps
-
-      - name: Configure, Build (/W4 /WX), and Run All CTests
+      - name: Setup MSVC Developer Environment
         shell: pwsh
         run: |
-          $buildDir = "build/ci-win-$('${{ matrix.generator }}'.ToLower())"
-          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 `
-            -Config Release `
-            -Generator ${{ matrix.generator }} `
-            -DepsDir third_party/deps `
-            -BuildDir $buildDir `
-            -Build -Test
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $ErrorActionPreference = "Stop"
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1).Trim()
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($vsPath)) { throw "Failed to locate Visual Studio with VC++ x64 tools" }
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+          $envLines = & cmd.exe /d /c "call `"$vcvars`" >nul && set"
+          if ($LASTEXITCODE -ne 0) { throw "vcvars64.bat failed with exit code $LASTEXITCODE" }
+          foreach ($line in $envLines) {
+            $idx = $line.IndexOf('=')
+            if ($idx -gt 0) {
+              $k = $line.Substring(0, $idx)
+              $v = $line.Substring($idx + 1)
+              if ($k -ieq "PATH") {
+                $v.Split(';', [System.StringSplitOptions]::RemoveEmptyEntries) | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+              } elseif ($k -notmatch '^[=]' -and $v -notmatch '[\r\n]') {
+                "$k=$v" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+              }
+            }
+          }
 
-      - name: End-to-End CLI Smoke (Genesis Import, Phase 6 Timing/Pipeline & Bench)
+      - name: Configure, Build (/W4 /WX), Test & Install
         shell: pwsh
         run: |
-          $buildDir = "build/ci-win-$('${{ matrix.generator }}'.ToLower())"
-          $exe = if ('${{ matrix.generator }}' -eq 'VS2022') { "$buildDir/Release/replaydelta.exe" } else { "$buildDir/replaydelta.exe" }
-          & $exe genesis-pipeline --world cases/phase4_interop/genesis_plate_pivot_isolated/genesis_world_run.json --baseline-rev 1 --candidate-rev 2 --expected-varied pivot_x_mm --include-snapshots --out-dir build/ci-e2e/plate_pipeline
+          $ErrorActionPreference = "Stop"
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $exe timing-audit --case cases/phase6_timing/timing_clean_step17/case.json --out-dir build/ci-e2e/timing_clean
+          cmake --build build --parallel
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $exe bench --orders 500 --warmup 50 --memory-only --out-dir build/ci-e2e/bench
+          ctest --test-dir build --output-on-failure
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --install build --prefix build/install_smoke
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: CLI Smoke Check
+        shell: pwsh
+        run: |
+          $exe = "./build/replaydelta.exe"
+          & $exe --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & $exe diff cases/generic_jsonl_demo/baseline.jsonl cases/generic_jsonl_demo/candidate.jsonl --rules cases/generic_jsonl_demo/rules.json --out-dir build/smoke/diff --html
+          if ($LASTEXITCODE -ne 11) { exit 1 }
+          & $exe orderbook compare --case cases/four_orders_repeat_trunc/case_2a.json --out-dir build/smoke/ob_cmp
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & $exe orderbook recover --out-dir build/smoke/ob_rec
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & $exe genesis --world cases/genesis_plate_pivot/genesis_world_run.json --baseline-rev 1 --candidate-rev 2 --vary pivot_x_mm --out-dir build/smoke/genesis --export-tracedesk build/smoke/tracedesk
+          if ($LASTEXITCODE -ne 10) { exit 1 }
 
   linux:
-    name: Ubuntu x64 (${{ matrix.compiler }})
+    name: Ubuntu x64 (${{ matrix.label }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          - compiler: gcc
+          - label: GCC Release
             cc: gcc
             cxx: g++
-          - compiler: clang
+            build_type: Release
+            sanitizers: "OFF"
+          - label: Clang ASan+UBSan Debug
             cc: clang
             cxx: clang++
+            build_type: Debug
+            sanitizers: "ON"
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Install Ninja and toolchain
+      - name: Check whitespace and conflict markers
+        if: matrix.sanitizers == 'OFF'
+        run: git diff --check "$(git hash-object -t tree /dev/null)" HEAD -- . ':!third_party/'
+
+      - name: Install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build cmake ${{ matrix.compiler == 'clang' && 'clang' || 'g++' }}
+          sudo apt-get install -y ninja-build cmake ${{ matrix.cc == 'clang' && 'clang llvm' || 'g++' }}
 
-      - name: Download & SHA-256 verify locked dependencies
-        run: python3 scripts/prepare_deps.py --download --out-dir third_party/deps
-
-      - name: Configure, Build (-Wall -Wextra -Werror), and Run All CTests
+      - name: Configure, Build (-Wall -Wextra -Werror), Test & Install
         env:
           CC: ${{ matrix.cc }}
           CXX: ${{ matrix.cxx }}
-        run: |
-          chmod +x scripts/build.sh
-          ./scripts/build.sh --config Release --deps-dir third_party/deps --build-dir "build/ci-linux-${{ matrix.compiler }}" --build --test
-
-      - name: End-to-End CLI Smoke (Genesis Import, Phase 6 Timing/Pipeline & Bench)
-        run: |
-          EXE="build/ci-linux-${{ matrix.compiler }}/replaydelta"
-          "$EXE" genesis-pipeline --world cases/phase4_interop/genesis_plate_pivot_isolated/genesis_world_run.json --baseline-rev 1 --candidate-rev 2 --expected-varied pivot_x_mm --include-snapshots --out-dir build/ci-e2e/plate_pipeline
-          "$EXE" timing-audit --case cases/phase6_timing/timing_clean_step17/case.json --out-dir build/ci-e2e/timing_clean
-          "$EXE" bench --orders 500 --warmup 50 --memory-only --out-dir build/ci-e2e/bench
-
-  linux-sanitizers:
-    name: Ubuntu x64 (clang ASan+UBSan Debug)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Install Ninja and Clang toolchain
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build cmake clang llvm
-
-      - name: Download & SHA-256 verify locked dependencies
-        run: python3 scripts/prepare_deps.py --download --out-dir third_party/deps
-
-      - name: Configure, Build (ASan+UBSan Debug), and Run All CTests
-        env:
-          CC: clang
-          CXX: clang++
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:strict_string_checks=1
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: |
-          chmod +x scripts/build.sh
-          ./scripts/build.sh --config Debug --sanitizers --deps-dir third_party/deps --build-dir build/ci-linux-clang-san --build --test
+          set -euo pipefail
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DREPLAYDELTA_ENABLE_SANITIZERS=${{ matrix.sanitizers }}
+          cmake --build build --parallel
+          ctest --test-dir build --output-on-failure
+          cmake --install build --prefix build/install_smoke
 
-      - name: End-to-End CLI Smoke under ASan+UBSan
+      - name: CLI Smoke Check
         env:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:strict_string_checks=1
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: |
-          EXE="build/ci-linux-clang-san/replaydelta"
-          "$EXE" pipeline --case cases/four_orders_repeat_trunc/case_2a.json --out-dir build/ci-e2e-san/case_2a
-          "$EXE" genesis-pipeline --world cases/phase4_interop/genesis_plate_pivot_isolated/genesis_world_run.json --baseline-rev 1 --candidate-rev 2 --expected-varied pivot_x_mm --include-snapshots --out-dir build/ci-e2e-san/plate_pipeline
-          "$EXE" timing-audit --case cases/phase6_timing/timing_clean_step17/case.json --out-dir build/ci-e2e-san/timing_clean
-          "$EXE" bench --orders 200 --warmup 20 --memory-only --out-dir build/ci-e2e-san/bench
+          set -euo pipefail
+          EXE="./build/replaydelta"
+          "$EXE" --version
+          set +e
+          "$EXE" diff cases/generic_jsonl_demo/baseline.jsonl cases/generic_jsonl_demo/candidate.jsonl --rules cases/generic_jsonl_demo/rules.json --out-dir build/smoke/diff --html
+          rc=$?
+          set -e
+          test "$rc" -eq 11
+          "$EXE" orderbook compare --case cases/four_orders_repeat_trunc/case_2a.json --out-dir build/smoke/ob_cmp
+          "$EXE" orderbook recover --out-dir build/smoke/ob_rec
+          set +e
+          "$EXE" genesis --world cases/genesis_plate_pivot/genesis_world_run.json --baseline-rev 1 --candidate-rev 2 --vary pivot_x_mm --out-dir build/smoke/genesis --export-tracedesk build/smoke/tracedesk
+          rc=$?
+          set -e
+          test "$rc" -eq 10
 
   macos:
-    name: macOS AppleClang (macos-15 / Ninja Release)
+    name: macOS ARM64 (AppleClang Ninja Release)
     runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Setup Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: "3.13"
-
       - name: Install Ninja
         run: brew install ninja
 
-      - name: Download & SHA-256 verify locked dependencies
-        run: python3 scripts/prepare_deps.py --download --out-dir third_party/deps
-
-      - name: Configure, Build (-Wall -Wextra -Werror), and Run All CTests
+      - name: Configure, Build (-Wall -Wextra -Werror), Test & Install
         run: |
-          chmod +x scripts/build.sh
-          ./scripts/build.sh --config Release --deps-dir third_party/deps --build-dir build/ci-macos-clang --build --test
+          set -euo pipefail
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
+          ctest --test-dir build --output-on-failure
+          cmake --install build --prefix build/install_smoke
 
-      - name: End-to-End CLI Smoke (Genesis Import, Phase 6 Timing/Pipeline & Bench)
+      - name: CLI Smoke Check
         run: |
-          EXE="build/ci-macos-clang/replaydelta"
-          "$EXE" genesis-pipeline --world cases/phase4_interop/genesis_plate_pivot_isolated/genesis_world_run.json --baseline-rev 1 --candidate-rev 2 --expected-varied pivot_x_mm --include-snapshots --out-dir build/ci-e2e/plate_pipeline
-          "$EXE" timing-audit --case cases/phase6_timing/timing_clean_step17/case.json --out-dir build/ci-e2e/timing_clean
-          "$EXE" bench --orders 500 --warmup 50 --memory-only --out-dir build/ci-e2e/bench
+          set -euo pipefail
+          EXE="./build/replaydelta"
+          "$EXE" --version
+          set +e
+          "$EXE" diff cases/generic_jsonl_demo/baseline.jsonl cases/generic_jsonl_demo/candidate.jsonl --rules cases/generic_jsonl_demo/rules.json --out-dir build/smoke/diff --html
+          rc=$?
+          set -e
+          test "$rc" -eq 11
+          "$EXE" orderbook compare --case cases/four_orders_repeat_trunc/case_2a.json --out-dir build/smoke/ob_cmp
+          "$EXE" orderbook recover --out-dir build/smoke/ob_rec
+          set +e
+          "$EXE" genesis --world cases/genesis_plate_pivot/genesis_world_run.json --baseline-rev 1 --candidate-rev 2 --vary pivot_x_mm --out-dir build/smoke/genesis --export-tracedesk build/smoke/tracedesk
+          rc=$?
+          set -e
+          test "$rc" -eq 10

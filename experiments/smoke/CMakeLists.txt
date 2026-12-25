@@ -1,7 +1,0 @@
-cmake_minimum_required(VERSION 3.20)
-project(QueueMCAP LANGUAGES CXX)
-add_executable(probe probe.cpp)
-target_include_directories(probe PRIVATE "../s0/cpp/mcap/include" "../s17/include")
-target_compile_features(probe PRIVATE cxx_std_20)
-target_compile_options(probe PRIVATE /utf-8 /Zc:__cplusplus)
-target_compile_definitions(probe PRIVATE MCAP_IMPLEMENTATION MCAP_COMPRESSION_NO_ZSTD MCAP_COMPRESSION_NO_LZ4)

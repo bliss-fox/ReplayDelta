@@ -1,0 +1,40 @@
+{
+  "rules": [
+    {
+      "id": "energy_conservation",
+      "kind": "conservation",
+      "lhs": ["energy_in_j"],
+      "rhs": ["ke_j", "pe_j"],
+      "tol": "0.01",
+      "description": "Total energy_in_j must equal ke_j + pe_j within 0.01 J"
+    },
+    {
+      "id": "temperature_bounds",
+      "kind": "bounds",
+      "field": "temp_c",
+      "min": "0",
+      "max": "100"
+    },
+    {
+      "id": "time_monotonic",
+      "kind": "monotonic",
+      "field": "time_ms",
+      "direction": "strictly_increasing"
+    },
+    {
+      "id": "ke_non_negative",
+      "kind": "non_negative",
+      "field": "ke_j"
+    },
+    {
+      "id": "required_telemetry",
+      "kind": "required_fields",
+      "fields": ["step", "time_ms", "energy_in_j"],
+      "types": {
+        "step": "number",
+        "time_ms": "number",
+        "energy_in_j": "number"
+      }
+    }
+  ]
+}

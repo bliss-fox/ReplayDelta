@@ -1,7 +1,7 @@
 #pragma once
 
 #include "replaydelta/adapters/orderbook/reference_adapter.hpp"
-#include "replaydelta/core/model/types.hpp"
+#include "replaydelta/adapters/orderbook/types.hpp"
 #include "replaydelta/recovery/journal_store.hpp"
 
 #include <cstdint>
@@ -37,7 +37,7 @@ struct SubmitOutcome {
   SubmitStatus status{SubmitStatus::StoreError};
   uint64_t seq{0};
   bool reused{false};
-  replaydelta::core::OrderBookStepResult step_result;
+  replaydelta::adapters::orderbook::OrderBookStepResult step_result;
   std::string book_digest;
   std::string error_message;
 };
@@ -67,8 +67,8 @@ public:
   bool TakeCheckpoint(uint64_t& out_checkpoint_seq, std::string& error);
 
   SubmitOutcome SubmitCommand(const std::string& request_key,
-                              const replaydelta::core::OrderCommand& cmd,
-                              replaydelta::core::RunSide run_side = replaydelta::core::RunSide::Baseline,
+                              const replaydelta::adapters::orderbook::OrderCommand& cmd,
+                              replaydelta::adapters::orderbook::RunSide run_side = replaydelta::adapters::orderbook::RunSide::Baseline,
                               const SubmitHooks& hooks = {});
 
   bool IsFenced() const noexcept { return fenced_recovery_required_; }
@@ -91,13 +91,13 @@ public:
   // Build a complete Phase 1 ExecutionRecord from committed SQLite journal_events + final book state.
   bool ExportCommittedExecutionRecord(const std::string& case_id,
                                       const std::string& input_sha256,
-                                      const replaydelta::core::BuildMetadata& build_info,
-                                      const replaydelta::core::SideConfig& effective_config,
-                                      replaydelta::core::RunSide run_side,
-                                      replaydelta::core::ExecutionRecord& out_record,
+                                      const replaydelta::adapters::orderbook::BuildMetadata& build_info,
+                                      const replaydelta::adapters::orderbook::SideConfig& effective_config,
+                                      replaydelta::adapters::orderbook::RunSide run_side,
+                                      replaydelta::adapters::orderbook::ExecutionRecord& out_record,
                                       std::string& error) const;
 
-  static std::string ComputeCanonicalPayloadHash(const replaydelta::core::OrderCommand& cmd);
+  static std::string ComputeCanonicalPayloadHash(const replaydelta::adapters::orderbook::OrderCommand& cmd);
 
 private:
   std::string engine_version_;

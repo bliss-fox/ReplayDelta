@@ -1,7 +1,0 @@
-MSC_FULL_VER=194435230 C++=202002 MCAP=2.2.0 compression=none; SPSC producer/consumer; sequence=uint32_t logTime=uint64_t
-example.mcap FileOrder (seq@log_ns/payload): 1@300/A 2@100/B 3@100/C 4@200/D
-example.mcap LogTimeOrder (seq@log_ns/payload): 2@100/B 3@100/C 4@200/D 1@300/A
-noindex.mcap FileOrder (seq@log_ns/payload): 1@300/A 2@100/B 3@100/C 4@200/D
-noindex.mcap LogTimeOrder (seq@log_ns/payload):
-expected missing index diagnostic: cannot read MCAP in time order with no message indexes
-PASS

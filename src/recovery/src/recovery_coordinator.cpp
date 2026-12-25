@@ -1,8 +1,8 @@
 #include "replaydelta/recovery/recovery_coordinator.hpp"
 
-#include "replaydelta/core/model/json_codecs.hpp"
+#include "replaydelta/adapters/orderbook/json_codecs.hpp"
 #include "replaydelta/core/util/sha256.hpp"
-#include "replaydelta/io/mcap/mcap_fixture_writer.hpp"
+#include "replaydelta/adapters/orderbook/mcap_fixture_writer.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -13,23 +13,23 @@ namespace replaydelta::recovery {
 namespace {
 
 using replaydelta::adapters::orderbook::kOrderBookSnapshotSchemaVersion;
-using replaydelta::core::CommandEndMarker;
-using replaydelta::core::CommandEndStatus;
-using replaydelta::core::OrderBookStepResult;
-using replaydelta::core::OrderCommand;
-using replaydelta::core::RunSide;
-using replaydelta::core::SamplePoint;
-using replaydelta::core::StateSample;
-using replaydelta::core::TraceEvent;
-using replaydelta::core::VisibilityScope;
+using replaydelta::adapters::orderbook::CommandEndMarker;
+using replaydelta::adapters::orderbook::CommandEndStatus;
+using replaydelta::adapters::orderbook::OrderBookStepResult;
+using replaydelta::adapters::orderbook::OrderCommand;
+using replaydelta::adapters::orderbook::RunSide;
+using replaydelta::adapters::orderbook::SamplePoint;
+using replaydelta::adapters::orderbook::StateSample;
+using replaydelta::adapters::orderbook::TraceEvent;
+using replaydelta::adapters::orderbook::VisibilityScope;
 
 std::string serialize_step_result(const OrderBookStepResult& r) {
   nlohmann::json evs = nlohmann::json::array();
   for (const auto& ev : r.events) {
-    evs.push_back(replaydelta::core::to_json(ev));
+    evs.push_back(replaydelta::adapters::orderbook::to_json(ev));
   }
   nlohmann::json j{
-      {"end_status", std::string(replaydelta::core::to_string(r.end_status))},
+      {"end_status", std::string(replaydelta::adapters::orderbook::to_string(r.end_status))},
       {"diagnostic", r.diagnostic},
       {"events", std::move(evs)}};
   return j.dump();
@@ -50,7 +50,7 @@ bool deserialize_step_result(const std::string& blob,
     error = "Malformed result_blob structure";
     return false;
   }
-  const auto es = replaydelta::core::parse_command_end_status(j["end_status"].get<std::string>());
+  const auto es = replaydelta::adapters::orderbook::parse_command_end_status(j["end_status"].get<std::string>());
   if (!es.has_value()) {
     error = "Invalid end_status in result_blob";
     return false;
@@ -60,7 +60,7 @@ bool deserialize_step_result(const std::string& blob,
   out.events.clear();
   for (const auto& ej : j["events"]) {
     TraceEvent ev;
-    if (!replaydelta::core::from_json(ej, ev, error)) {
+    if (!replaydelta::adapters::orderbook::from_json(ej, ev, error)) {
       return false;
     }
     out.events.push_back(std::move(ev));
@@ -78,7 +78,7 @@ bool deserialize_command_blob(const std::string& blob,
     error = std::string("Invalid cmd_blob JSON: ") + ex.what();
     return false;
   }
-  return replaydelta::core::from_json(j, out, error);
+  return replaydelta::adapters::orderbook::from_json(j, out, error);
 }
 
 int64_t steady_now_ns() {
@@ -114,8 +114,8 @@ std::string RecoveryCoordinator::ComputeCanonicalPayloadHash(const OrderCommand&
   nlohmann::json canonical{
       {"biz_seq", cmd.biz_seq},
       {"order_id", cmd.order_id},
-      {"cmd_type", std::string(replaydelta::core::to_string(cmd.cmd_type))},
-      {"side", std::string(replaydelta::core::to_string(cmd.side))},
+      {"cmd_type", std::string(replaydelta::adapters::orderbook::to_string(cmd.cmd_type))},
+      {"side", std::string(replaydelta::adapters::orderbook::to_string(cmd.side))},
       {"price_ticks", cmd.price_ticks},
       {"qty_lots", cmd.qty_lots}};
   return replaydelta::core::sha256_hex(canonical.dump());
@@ -378,7 +378,7 @@ SubmitOutcome RecoveryCoordinator::SubmitCommand(const std::string& request_key,
 
   // Mutate in-memory order book; from this point on, any commit failure MUST fence and rebuild.
   OrderBookStepResult step_res = adapter_.ApplyCommand(exec_cmd, run_side);
-  if (step_res.end_status == replaydelta::core::CommandEndStatus::Aborted) {
+  if (step_res.end_status == replaydelta::adapters::orderbook::CommandEndStatus::Aborted) {
     store_.Rollback();
     fenced_recovery_required_ = true;
     out.status = SubmitStatus::StoreError;
@@ -395,7 +395,7 @@ SubmitOutcome RecoveryCoordinator::SubmitCommand(const std::string& request_key,
   journal_ev.seq = next_seq;
   journal_ev.request_key = request_key;
   journal_ev.payload_hash = payload_hash;
-  journal_ev.cmd_blob = replaydelta::core::to_json(exec_cmd).dump();
+  journal_ev.cmd_blob = replaydelta::adapters::orderbook::to_json(exec_cmd).dump();
   journal_ev.result_blob = serialize_step_result(step_res);
   journal_ev.book_digest = book_digest;
   journal_ev.committed_at_ns = steady_now_ns();
@@ -447,14 +447,14 @@ bool RecoveryCoordinator::ExportCommittedToMcap(const std::filesystem::path& out
     return false;
   }
 
-  std::vector<replaydelta::io::mcap::RdOrderFixtureRecord> records;
+  std::vector<replaydelta::adapters::orderbook::RdOrderFixtureRecord> records;
   records.reserve(all_events.size());
   for (const auto& ev : all_events) {
     OrderCommand cmd;
     if (!deserialize_command_blob(ev.cmd_blob, cmd, error)) {
       return false;
     }
-    replaydelta::io::mcap::RdOrderFixtureRecord rec;
+    replaydelta::adapters::orderbook::RdOrderFixtureRecord rec;
     rec.mcap_seq = static_cast<uint32_t>(ev.seq);
     rec.log_time_ns = cmd.raw_log_ns;
     rec.biz_seq = cmd.biz_seq;
@@ -466,20 +466,20 @@ bool RecoveryCoordinator::ExportCommittedToMcap(const std::filesystem::path& out
     records.push_back(std::move(rec));
   }
 
-  replaydelta::io::mcap::McapFixtureOptions opts;
+  replaydelta::adapters::orderbook::McapFixtureOptions opts;
   opts.channel_topic = channel_name;
   opts.no_message_index = false;
-  return replaydelta::io::mcap::McapFixtureWriter::WriteRdOrderMessages(
+  return replaydelta::adapters::orderbook::McapFixtureWriter::WriteRdOrderMessages(
       out_mcap_path, opts, records, error);
 }
 
 bool RecoveryCoordinator::ExportCommittedExecutionRecord(
     const std::string& case_id,
     const std::string& input_sha256,
-    const replaydelta::core::BuildMetadata& build_info,
-    const replaydelta::core::SideConfig& effective_config,
+    const replaydelta::adapters::orderbook::BuildMetadata& build_info,
+    const replaydelta::adapters::orderbook::SideConfig& effective_config,
     RunSide run_side,
-    replaydelta::core::ExecutionRecord& out_record,
+    replaydelta::adapters::orderbook::ExecutionRecord& out_record,
     std::string& error) const {
   if (fenced_recovery_required_) {
     error = "FencedRecoveryRequired: cannot export ExecutionRecord while memory state is fenced; call RecoverFromStore() first";
@@ -490,15 +490,15 @@ bool RecoveryCoordinator::ExportCommittedExecutionRecord(
     return false;
   }
 
-  out_record = replaydelta::core::ExecutionRecord{};
-  out_record.schema_version = std::string(replaydelta::core::kExecSchemaVersion);
+  out_record = replaydelta::adapters::orderbook::ExecutionRecord{};
+  out_record.schema_version = std::string(replaydelta::adapters::orderbook::kExecSchemaVersion);
   out_record.case_id = case_id;
   out_record.input_sha256 = input_sha256;
   out_record.build_info = build_info;
   out_record.effective_config = effective_config;
   out_record.mcap_read_ok = true;
   out_record.has_clean_eof_summary = true;
-  out_record.repeatability_status = replaydelta::core::RepeatabilityStatus::NotChecked;
+  out_record.repeatability_status = replaydelta::adapters::orderbook::RepeatabilityStatus::NotChecked;
 
   uint64_t last_pos = 0;
   for (const auto& ev : all_events) {

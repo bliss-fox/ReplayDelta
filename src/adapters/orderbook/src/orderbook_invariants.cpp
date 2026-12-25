@@ -18,17 +18,6 @@ namespace replaydelta::adapters::orderbook {
 
 namespace {
 
-using replaydelta::core::CommandEndMarker;
-using replaydelta::core::CommandEndStatus;
-using replaydelta::core::CommandType;
-using replaydelta::core::ConservationStatus;
-using replaydelta::core::ExecutionRecord;
-using replaydelta::core::InvariantEvaluationResult;
-using replaydelta::core::InvariantViolation;
-using replaydelta::core::InvariantViolationKind;
-using replaydelta::core::kMaxSafePrice;
-using replaydelta::core::kMaxSafeQty;
-using replaydelta::core::OrderAccounting;
 
 bool checked_add_i64(int64_t a, int64_t b, int64_t& out) noexcept {
   if ((b > 0 && a > std::numeric_limits<int64_t>::max() - b) ||
@@ -73,14 +62,6 @@ void safe_mul_div_mod_u64(uint64_t a, uint64_t b, uint64_t d,
   out_q = q;
   out_r = rem;
 }
-using replaydelta::core::OrderCommand;
-using replaydelta::core::OrderSide;
-using replaydelta::core::RunSide;
-using replaydelta::core::SamplePoint;
-using replaydelta::core::StateSample;
-using replaydelta::core::TraceEvent;
-using replaydelta::core::TraceEventKind;
-using replaydelta::core::UnknownSpan;
 
 struct ShadowOrder {
   std::string order_id;
@@ -362,64 +343,21 @@ std::optional<std::string> verify_pro_rata_command_allocation(
   return std::nullopt;
 }
 
-} // namespace
-
-InvariantEvaluationResult OrderBookInvariantsEvaluator::Evaluate(
-    const ExecutionRecord& record,
-    const std::vector<UnknownSpan>& side_unknown_spans) const {
-  InvariantEvaluationResult result;
-
-  const RunSide default_run_side = infer_run_side(record, side_unknown_spans);
-
-  std::map<uint64_t, CommandEndMarker> markers_by_pos;
-  for (const auto& marker : record.end_markers) {
-    markers_by_pos[marker.input_pos] = marker;
-  }
-
-  std::map<uint64_t, std::vector<TraceEvent>> events_by_pos;
-  for (const auto& ev : record.events) {
-    events_by_pos[ev.input_pos].push_back(ev);
-  }
-  for (auto& [pos, vec] : events_by_pos) {
-    (void)pos;
-    std::stable_sort(vec.begin(), vec.end(), [](const TraceEvent& a, const TraceEvent& b) {
-      return a.output_ordinal < b.output_ordinal;
-    });
-  }
-
-  std::map<uint64_t, bool> valid_cmd_positions;
-  for (const auto& cmd : record.actual_consumed_sequence) {
-    valid_cmd_positions[cmd.input_pos] = true;
-  }
-  for (const auto& [pos, vec] : events_by_pos) {
-    if (valid_cmd_positions.find(pos) == valid_cmd_positions.end()) {
-      for (const auto& ev : vec) {
-        InvariantViolation v;
-        v.run_side = ev.run_side;
-        v.kind = InvariantViolationKind::UnexpectedBookState;
-        v.input_pos = pos;
-        v.biz_seq = ev.biz_seq;
-        v.order_id = ev.subject_order_id;
-        v.message = "TraceEvent at input_pos=" + std::to_string(pos) +
-                    " has no matching command in actual_consumed_sequence";
-        v.raw_locator = ev.raw_locator;
-        result.violations.push_back(std::move(v));
-      }
-    }
-  }
-
+struct ShadowEvalState {
+  RunSide default_run_side{RunSide::Baseline};
   std::vector<ShadowOrder> shadow_orders;
   std::unordered_map<std::string, size_t> order_index_by_id;
   BidBook resting_bids;
   AskBook resting_asks;
+  InvariantEvaluationResult result;
 
-  auto add_violation = [&](RunSide side,
-                           InvariantViolationKind kind,
-                           uint64_t input_pos,
-                           uint64_t biz_seq,
-                           std::string order_id,
-                           std::string message,
-                           std::string raw_locator) {
+  void add_violation(RunSide side,
+                     InvariantViolationKind kind,
+                     uint64_t input_pos,
+                     uint64_t biz_seq,
+                     std::string order_id,
+                     std::string message,
+                     std::string raw_locator) {
     InvariantViolation v;
     v.run_side = side;
     v.kind = kind;
@@ -429,509 +367,387 @@ InvariantEvaluationResult OrderBookInvariantsEvaluator::Evaluate(
     v.message = std::move(message);
     v.raw_locator = std::move(raw_locator);
     result.violations.push_back(std::move(v));
+  }
+};
+
+void evaluate_new_limit_command(const ExecutionRecord& record,
+                                const OrderCommand& cmd,
+                                const CommandEndMarker& marker,
+                                const std::vector<TraceEvent>& cmd_events,
+                                size_t current_order_idx,
+                                ShadowEvalState& st) {
+  const uint64_t pos = cmd.input_pos;
+  auto& shadow_orders = st.shadow_orders;
+  auto& order_index_by_id = st.order_index_by_id;
+  auto& resting_bids = st.resting_bids;
+  auto& resting_asks = st.resting_asks;
+  const RunSide default_run_side = st.default_run_side;
+  auto add_violation = [&](RunSide s, InvariantViolationKind k, uint64_t p, uint64_t b,
+                           std::string oid, std::string msg, std::string loc) {
+    st.add_violation(s, k, p, b, std::move(oid), std::move(msg), std::move(loc));
   };
+  ShadowOrder& order = shadow_orders[current_order_idx];
 
-  for (const auto& cmd : record.actual_consumed_sequence) {
-    const uint64_t pos = cmd.input_pos;
-    const auto marker_it = markers_by_pos.find(pos);
-    const bool has_valid_marker =
-        (marker_it != markers_by_pos.end() &&
-         marker_it->second.end_status != CommandEndStatus::Aborted &&
-         marker_it->second.end_status != CommandEndStatus::MissingEndMarker);
-
-    size_t current_order_idx = static_cast<size_t>(-1);
-    if (cmd.cmd_type == CommandType::NewLimit) {
-      if (order_index_by_id.find(cmd.order_id) != order_index_by_id.end()) {
-        if (has_valid_marker) {
-          const CommandEndMarker& dup_marker = marker_it->second;
-          const auto dup_ev_it = events_by_pos.find(pos);
-          bool has_side_effect = false;
-          if (dup_ev_it != events_by_pos.end()) {
-            for (const auto& ev : dup_ev_it->second) {
-              if (ev.event_kind == TraceEventKind::OrderAccepted ||
-                  ev.event_kind == TraceEventKind::Trade ||
-                  ev.event_kind == TraceEventKind::OrderCancelled) {
-                has_side_effect = true;
-                break;
-              }
-            }
-          }
-          if (dup_marker.end_status != CommandEndStatus::Rejected || has_side_effect) {
-            add_violation(default_run_side,
-                          InvariantViolationKind::UnexpectedBookState,
-                          pos,
-                          cmd.biz_seq,
-                          cmd.order_id,
-                          "Duplicate NewLimit order_id was not cleanly rejected: " + cmd.order_id,
-                          cmd.raw_locator);
-          }
-        }
-        continue;
-      }
-
-      ShadowOrder so;
-      so.order_id = cmd.order_id;
-      so.biz_seq = cmd.biz_seq;
-      so.input_pos = pos;
-      so.side = cmd.side;
-      so.price_ticks = cmd.price_ticks;
-      so.initial_qty = cmd.qty_lots;
-      so.raw_locator = cmd.raw_locator;
-      so.has_valid_end_marker = has_valid_marker;
-
-      current_order_idx = shadow_orders.size();
-      shadow_orders.push_back(std::move(so));
-      order_index_by_id.emplace(cmd.order_id, current_order_idx);
-    }
-
-    // Independent shadow state machine only advances for commands with valid CommandEndMarker.
-    if (!has_valid_marker) {
-      continue;
-    }
-
-    const CommandEndMarker& marker = marker_it->second;
-    const auto ev_it = events_by_pos.find(pos);
-    const std::vector<TraceEvent> empty_events;
-    const std::vector<TraceEvent>& cmd_events =
-        (ev_it != events_by_pos.end()) ? ev_it->second : empty_events;
-
-    if (cmd.cmd_type == CommandType::NewLimit) {
-      ShadowOrder& order = shadow_orders[current_order_idx];
-
-      bool saw_reject = (marker.end_status == CommandEndStatus::Rejected);
-      std::string reject_reason;
-      for (const auto& ev : cmd_events) {
-        if (ev.event_kind == TraceEventKind::OrderRejected) {
-          saw_reject = true;
-          if (reject_reason.empty()) {
-            reject_reason = ev.detail.empty() ? "rejected" : ev.detail;
-          }
-        }
-      }
-
-      if (saw_reject) {
-        order.accepted = false;
-        order.reject_reason = reject_reason.empty() ? "rejected" : reject_reason;
-        for (const auto& ev : cmd_events) {
-          if (ev.event_kind == TraceEventKind::Trade ||
-              ev.event_kind == TraceEventKind::OrderCancelled) {
-            add_violation(ev.run_side,
-                          InvariantViolationKind::UnexpectedBookState,
-                          pos,
-                          cmd.biz_seq,
-                          cmd.order_id,
-                          "Rejected NewLimit emitted Trade/OrderCancelled event",
-                          event_locator(ev, cmd));
-          }
-        }
-        continue;
-      }
-
-      if (marker.end_status != CommandEndStatus::Completed) {
-        continue;
-      }
-
-      if (cmd.qty_lots <= 0 || cmd.qty_lots > kMaxSafeQty ||
-          cmd.price_ticks <= 0 || cmd.price_ticks > kMaxSafePrice) {
-        add_violation(default_run_side,
-                      InvariantViolationKind::UnexpectedBookState,
-                      pos,
-                      cmd.biz_seq,
-                      cmd.order_id,
-                      "Completed NewLimit has out-of-bounds qty_lots (" +
-                          std::to_string(cmd.qty_lots) + ") or price_ticks (" +
-                          std::to_string(cmd.price_ticks) + ")",
-                      cmd.raw_locator);
-        continue;
-      }
-
-      order.accepted = true;
-      order.q_accepted = cmd.qty_lots;
-      order.independent_active_qty = cmd.qty_lots;
-
-      const bool is_pro_rata = (record.effective_config.rule_version == "pro_rata_by_resting_v1");
-      if (is_pro_rata) {
-        std::optional<std::string> pro_rata_err;
-        if (order.side == OrderSide::Buy) {
-          pro_rata_err = verify_pro_rata_command_allocation(
-              order,
-              resting_asks,
-              shadow_orders,
-              cmd_events,
-              record.effective_config.pro_rata_rounding_policy,
-              [](int64_t taker_px, int64_t ask_px) { return taker_px >= ask_px; });
-        } else if (order.side == OrderSide::Sell) {
-          pro_rata_err = verify_pro_rata_command_allocation(
-              order,
-              resting_bids,
-              shadow_orders,
-              cmd_events,
-              record.effective_config.pro_rata_rounding_policy,
-              [](int64_t taker_px, int64_t bid_px) { return taker_px <= bid_px; });
-        }
-        if (pro_rata_err.has_value()) {
-          const RunSide viol_side =
-              !cmd_events.empty() ? cmd_events.front().run_side : default_run_side;
-          const std::string viol_loc =
-              !cmd_events.empty() ? event_locator(cmd_events.front(), cmd) : cmd.raw_locator;
-          add_violation(viol_side,
-                        InvariantViolationKind::ProRataFormulaViolation,
-                        pos,
-                        cmd.biz_seq,
-                        order.order_id,
-                        *pro_rata_err,
-                        viol_loc);
-        }
-      }
-
-      for (const auto& ev : cmd_events) {
-        if (ev.event_kind == TraceEventKind::BookDiagnostic) {
-          continue;
-        }
-        if (ev.event_kind == TraceEventKind::OrderAccepted) {
-          continue;
-        }
-        if (ev.event_kind == TraceEventKind::OrderCancelled) {
-          add_violation(ev.run_side,
-                        InvariantViolationKind::UnexpectedBookState,
-                        pos,
-                        cmd.biz_seq,
-                        ev.subject_order_id,
-                        "Unexpected OrderCancelled during Phase 1 NewLimit execution",
-                        event_locator(ev, cmd));
-          continue;
-        }
-        if (ev.event_kind != TraceEventKind::Trade) {
-          add_violation(ev.run_side,
-                        InvariantViolationKind::UnexpectedBookState,
-                        pos,
-                        cmd.biz_seq,
-                        ev.subject_order_id,
-                        "Unexpected event kind during NewLimit execution",
-                        event_locator(ev, cmd));
-          continue;
-        }
-
-        const auto taker_it = order_index_by_id.find(ev.subject_order_id);
-        const auto maker_it = order_index_by_id.find(ev.counterparty_order_id);
-        if (taker_it == order_index_by_id.end() || maker_it == order_index_by_id.end()) {
-          add_violation(ev.run_side,
-                        InvariantViolationKind::UnexpectedBookState,
-                        pos,
-                        cmd.biz_seq,
-                        ev.subject_order_id,
-                        "Trade references unknown taker/maker order_id (taker=" +
-                            ev.subject_order_id + ", maker=" + ev.counterparty_order_id + ")",
-                        event_locator(ev, cmd));
-          continue;
-        }
-
-        const size_t taker_idx = taker_it->second;
-        const size_t maker_idx = maker_it->second;
-        ShadowOrder& taker = shadow_orders[taker_idx];
-        ShadowOrder& maker = shadow_orders[maker_idx];
-
-        if (taker_idx != current_order_idx ||
-            taker_idx == maker_idx ||
-            !taker.accepted ||
-            !maker.accepted ||
-            taker.side == maker.side ||
-            maker.has_completed_cancel ||
-            ev.qty_lots <= 0 ||
-            taker.independent_active_qty < ev.qty_lots ||
-            maker.independent_active_qty < ev.qty_lots) {
-          add_violation(ev.run_side,
-                        InvariantViolationKind::UnexpectedBookState,
-                        pos,
-                        cmd.biz_seq,
-                        ev.subject_order_id,
-                        "Trade violates taker identity, order state, or quantity bounds (cmd_order=" +
-                            cmd.order_id + ", taker=" + taker.order_id +
-                            ", maker=" + maker.order_id +
-                            ", qty=" + std::to_string(ev.qty_lots) + ")",
-                        event_locator(ev, cmd));
-          continue;
-        }
-
-        if (ev.price_ticks != maker.price_ticks) {
-          add_violation(ev.run_side,
-                        InvariantViolationKind::PriceRuleViolation,
-                        pos,
-                        cmd.biz_seq,
-                        maker.order_id,
-                        "Trade price " + std::to_string(ev.price_ticks) +
-                            " != maker resting limit price " + std::to_string(maker.price_ticks) +
-                            " (taker=" + taker.order_id + ", maker=" + maker.order_id + ")",
-                        event_locator(ev, cmd));
-        }
-
-        const bool crosses =
-            (taker.side == OrderSide::Buy && taker.price_ticks >= maker.price_ticks) ||
-            (taker.side == OrderSide::Sell && taker.price_ticks <= maker.price_ticks);
-        if (!crosses) {
-          add_violation(ev.run_side,
-                        InvariantViolationKind::PriceRuleViolation,
-                        pos,
-                        cmd.biz_seq,
-                        taker.order_id,
-                        "Trade does not satisfy limit price crossing between taker " +
-                            taker.order_id + " (" + std::to_string(taker.price_ticks) +
-                            ") and maker " + maker.order_id + " (" +
-                            std::to_string(maker.price_ticks) + ")",
-                        event_locator(ev, cmd));
-        }
-
-        if (maker.side == OrderSide::Buy) {
-          const auto best_px = best_active_price(resting_bids, shadow_orders);
-          if (best_px.has_value() && *best_px > maker.price_ticks) {
-            add_violation(ev.run_side,
-                          InvariantViolationKind::PriceRuleViolation,
-                          pos,
-                          cmd.biz_seq,
-                          maker.order_id,
-                          "Trade bypassed better resting bid price " +
-                              std::to_string(*best_px) + " in favor of " +
-                              std::to_string(maker.price_ticks),
-                          event_locator(ev, cmd));
-          } else if (!is_pro_rata) {
-            const ShadowOrder* expected_earliest =
-                earliest_active_at_price(resting_bids, maker.price_ticks, shadow_orders);
-            if (expected_earliest != nullptr && expected_earliest->input_pos < maker.input_pos) {
-              add_violation(ev.run_side,
-                            InvariantViolationKind::FifoPriorityViolation,
-                            pos,
-                            cmd.biz_seq,
-                            maker.order_id,
-                            "FIFO priority violated at input_pos=" + std::to_string(pos) +
-                                ": taker=" + taker.order_id +
-                                ", actual_maker=" + maker.order_id +
-                                "(input_pos=" + std::to_string(maker.input_pos) +
-                                ",biz_seq=" + std::to_string(maker.biz_seq) +
-                                "), expected_earliest_maker=" + expected_earliest->order_id +
-                                "(input_pos=" + std::to_string(expected_earliest->input_pos) +
-                                ",biz_seq=" + std::to_string(expected_earliest->biz_seq) + ")",
-                            event_locator(ev, cmd));
-            }
-          }
-        } else if (maker.side == OrderSide::Sell) {
-          const auto best_px = best_active_price(resting_asks, shadow_orders);
-          if (best_px.has_value() && *best_px < maker.price_ticks) {
-            add_violation(ev.run_side,
-                          InvariantViolationKind::PriceRuleViolation,
-                          pos,
-                          cmd.biz_seq,
-                          maker.order_id,
-                          "Trade bypassed better resting ask price " +
-                              std::to_string(*best_px) + " in favor of " +
-                              std::to_string(maker.price_ticks),
-                          event_locator(ev, cmd));
-          } else if (!is_pro_rata) {
-            const ShadowOrder* expected_earliest =
-                earliest_active_at_price(resting_asks, maker.price_ticks, shadow_orders);
-            if (expected_earliest != nullptr && expected_earliest->input_pos < maker.input_pos) {
-              add_violation(ev.run_side,
-                            InvariantViolationKind::FifoPriorityViolation,
-                            pos,
-                            cmd.biz_seq,
-                            maker.order_id,
-                            "FIFO priority violated at input_pos=" + std::to_string(pos) +
-                                ": taker=" + taker.order_id +
-                                ", actual_maker=" + maker.order_id +
-                                "(input_pos=" + std::to_string(maker.input_pos) +
-                                ",biz_seq=" + std::to_string(maker.biz_seq) +
-                                "), expected_earliest_maker=" + expected_earliest->order_id +
-                                "(input_pos=" + std::to_string(expected_earliest->input_pos) +
-                                ",biz_seq=" + std::to_string(expected_earliest->biz_seq) + ")",
-                            event_locator(ev, cmd));
-            }
-          }
-        }
-
-        taker.q_filled += ev.qty_lots;
-        taker.independent_active_qty -= ev.qty_lots;
-        maker.q_filled += ev.qty_lots;
-        maker.independent_active_qty -= ev.qty_lots;
-
-        if (maker.independent_active_qty == 0) {
-          if (maker.side == OrderSide::Buy) {
-            remove_from_book(resting_bids, maker.price_ticks, maker_idx);
-          } else if (maker.side == OrderSide::Sell) {
-            remove_from_book(resting_asks, maker.price_ticks, maker_idx);
-          }
-        }
-      }
-
-      if (shadow_orders[current_order_idx].independent_active_qty > 0) {
-        if (!is_pro_rata) {
-          if (shadow_orders[current_order_idx].side == OrderSide::Buy) {
-            const auto best_ask = best_active_price(resting_asks, shadow_orders);
-            if (best_ask.has_value() && shadow_orders[current_order_idx].price_ticks >= *best_ask) {
-              add_violation(default_run_side,
-                            InvariantViolationKind::PriceRuleViolation,
-                            pos,
-                            cmd.biz_seq,
-                            shadow_orders[current_order_idx].order_id,
-                            "Resting buy order " + shadow_orders[current_order_idx].order_id +
-                                " at price " + std::to_string(shadow_orders[current_order_idx].price_ticks) +
-                                " crosses opposing best ask " + std::to_string(*best_ask) +
-                                " without matching",
-                            cmd.raw_locator);
-            }
-          } else if (shadow_orders[current_order_idx].side == OrderSide::Sell) {
-            const auto best_bid = best_active_price(resting_bids, shadow_orders);
-            if (best_bid.has_value() && shadow_orders[current_order_idx].price_ticks <= *best_bid) {
-              add_violation(default_run_side,
-                            InvariantViolationKind::PriceRuleViolation,
-                            pos,
-                            cmd.biz_seq,
-                            shadow_orders[current_order_idx].order_id,
-                            "Resting sell order " + shadow_orders[current_order_idx].order_id +
-                                " at price " + std::to_string(shadow_orders[current_order_idx].price_ticks) +
-                                " crosses opposing best bid " + std::to_string(*best_bid) +
-                                " without matching",
-                            cmd.raw_locator);
-            }
-          }
-        }
-        if (shadow_orders[current_order_idx].side == OrderSide::Buy) {
-          insert_by_arrival_pos(resting_bids[shadow_orders[current_order_idx].price_ticks],
-                                current_order_idx,
-                                shadow_orders);
-        } else if (shadow_orders[current_order_idx].side == OrderSide::Sell) {
-          insert_by_arrival_pos(resting_asks[shadow_orders[current_order_idx].price_ticks],
-                                current_order_idx,
-                                shadow_orders);
-        }
-      }
-      continue;
-    }
-
-    if (cmd.cmd_type == CommandType::Cancel) {
-      const auto target_it = order_index_by_id.find(cmd.order_id);
-
-      if (marker.end_status == CommandEndStatus::Rejected) {
-        for (const auto& ev : cmd_events) {
-          if (ev.event_kind == TraceEventKind::OrderCancelled) {
-            add_violation(ev.run_side,
-                          InvariantViolationKind::UnexpectedBookState,
-                          pos,
-                          cmd.biz_seq,
-                          ev.subject_order_id,
-                          "Rejected Cancel command emitted OrderCancelled event",
-                          event_locator(ev, cmd));
-          }
-        }
-        continue;
-      }
-
-      if (marker.end_status != CommandEndStatus::Completed) {
-        continue;
-      }
-
-      bool saw_cancelled_event = false;
-      for (const auto& ev : cmd_events) {
-        if (ev.event_kind == TraceEventKind::BookDiagnostic) {
-          continue;
-        }
-        if (ev.event_kind != TraceEventKind::OrderCancelled) {
-          add_violation(ev.run_side,
-                        InvariantViolationKind::UnexpectedBookState,
-                        pos,
-                        cmd.biz_seq,
-                        ev.subject_order_id,
-                        "Completed Cancel emitted non-OrderCancelled event",
-                        event_locator(ev, cmd));
-          continue;
-        }
-
-        saw_cancelled_event = true;
-        const auto subj_it = order_index_by_id.find(ev.subject_order_id);
-        if (subj_it == order_index_by_id.end()) {
-          add_violation(ev.run_side,
-                        InvariantViolationKind::UnexpectedBookState,
-                        pos,
-                        cmd.biz_seq,
-                        ev.subject_order_id,
-                        "OrderCancelled references unknown order_id: " + ev.subject_order_id,
-                        event_locator(ev, cmd));
-          continue;
-        }
-
-        const size_t subj_idx = subj_it->second;
-        ShadowOrder& subj = shadow_orders[subj_idx];
-        if (!subj.accepted ||
-            ev.subject_order_id != cmd.order_id ||
-            subj.independent_active_qty <= 0 ||
-            ev.qty_lots <= 0 ||
-            ev.qty_lots > subj.independent_active_qty) {
-          add_violation(ev.run_side,
-                        InvariantViolationKind::UnexpectedBookState,
-                        pos,
-                        cmd.biz_seq,
-                        subj.order_id,
-                        "OrderCancelled quantity or target mismatches shadow order state (order=" +
-                            subj.order_id + ", qty=" + std::to_string(ev.qty_lots) +
-                            ", independent_active=" +
-                            std::to_string(subj.independent_active_qty) + ")",
-                        event_locator(ev, cmd));
-          continue;
-        }
-
-        if (ev.qty_lots != subj.independent_active_qty) {
-          subj.cancel_completeness_ok = false;
-          add_violation(ev.run_side,
-                        InvariantViolationKind::CancelCompletenessViolation,
-                        pos,
-                        cmd.biz_seq,
-                        subj.order_id,
-                        "Cancel did not clear full remaining active qty for order " +
-                            subj.order_id + " (cancelled=" + std::to_string(ev.qty_lots) +
-                            ", remaining=" + std::to_string(subj.independent_active_qty) + ")",
-                        event_locator(ev, cmd));
-        }
-
-        subj.q_cancelled += ev.qty_lots;
-        subj.independent_active_qty -= ev.qty_lots;
-        subj.has_completed_cancel = true;
-        if (subj.independent_active_qty == 0) {
-          if (subj.side == OrderSide::Buy) {
-            remove_from_book(resting_bids, subj.price_ticks, subj_idx);
-          } else if (subj.side == OrderSide::Sell) {
-            remove_from_book(resting_asks, subj.price_ticks, subj_idx);
-          }
-        }
-      }
-
-      if (!saw_cancelled_event) {
-        if (target_it != order_index_by_id.end()) {
-          shadow_orders[target_it->second].cancel_completeness_ok = false;
-        }
-        add_violation(default_run_side,
-                      InvariantViolationKind::CancelCompletenessViolation,
-                      pos,
-                      cmd.biz_seq,
-                      cmd.order_id,
-                      "Cancel command completed at input_pos=" + std::to_string(pos) +
-                          " without emitting OrderCancelled event for order " + cmd.order_id,
-                      cmd.raw_locator);
-      } else if (target_it != order_index_by_id.end()) {
-        ShadowOrder& target = shadow_orders[target_it->second];
-        if (target.independent_active_qty != 0 && target.cancel_completeness_ok) {
-          target.cancel_completeness_ok = false;
-          add_violation(default_run_side,
-                        InvariantViolationKind::CancelCompletenessViolation,
-                        pos,
-                        cmd.biz_seq,
-                        target.order_id,
-                        "Completed Cancel left independent_active_qty=" +
-                            std::to_string(target.independent_active_qty) +
-                            " for order " + target.order_id,
-                        cmd.raw_locator);
-        }
+  bool saw_reject = (marker.end_status == CommandEndStatus::Rejected);
+  std::string reject_reason;
+  for (const auto& ev : cmd_events) {
+    if (ev.event_kind == TraceEventKind::OrderRejected) {
+      saw_reject = true;
+      if (reject_reason.empty()) {
+        reject_reason = ev.detail.empty() ? "rejected" : ev.detail;
       }
     }
   }
 
+  if (saw_reject) {
+    order.accepted = false;
+    order.reject_reason = reject_reason.empty() ? "rejected" : reject_reason;
+    for (const auto& ev : cmd_events) {
+      if (ev.event_kind == TraceEventKind::Trade ||
+          ev.event_kind == TraceEventKind::OrderCancelled) {
+        add_violation(ev.run_side,
+                      InvariantViolationKind::UnexpectedBookState,
+                      pos,
+                      cmd.biz_seq,
+                      cmd.order_id,
+                      "Rejected NewLimit emitted Trade/OrderCancelled event",
+                      event_locator(ev, cmd));
+      }
+    }
+    return;
+  }
+
+  if (marker.end_status != CommandEndStatus::Completed) {
+    return;
+  }
+
+  if (cmd.qty_lots <= 0 || cmd.qty_lots > kMaxSafeQty ||
+      cmd.price_ticks <= 0 || cmd.price_ticks > kMaxSafePrice) {
+    add_violation(default_run_side,
+                  InvariantViolationKind::UnexpectedBookState,
+                  pos,
+                  cmd.biz_seq,
+                  cmd.order_id,
+                  "Completed NewLimit has out-of-bounds qty_lots (" +
+                      std::to_string(cmd.qty_lots) + ") or price_ticks (" +
+                      std::to_string(cmd.price_ticks) + ")",
+                  cmd.raw_locator);
+    return;
+  }
+
+  order.accepted = true;
+  order.q_accepted = cmd.qty_lots;
+  order.independent_active_qty = cmd.qty_lots;
+
+  const bool is_pro_rata = (record.effective_config.rule_version == "pro_rata_by_resting_v1");
+  if (is_pro_rata) {
+    std::optional<std::string> pro_rata_err;
+    if (order.side == OrderSide::Buy) {
+      pro_rata_err = verify_pro_rata_command_allocation(
+          order, resting_asks, shadow_orders, cmd_events,
+          record.effective_config.pro_rata_rounding_policy,
+          [](int64_t taker_px, int64_t ask_px) { return taker_px >= ask_px; });
+    } else if (order.side == OrderSide::Sell) {
+      pro_rata_err = verify_pro_rata_command_allocation(
+          order, resting_bids, shadow_orders, cmd_events,
+          record.effective_config.pro_rata_rounding_policy,
+          [](int64_t taker_px, int64_t bid_px) { return taker_px <= bid_px; });
+    }
+    if (pro_rata_err.has_value()) {
+      const RunSide viol_side =
+          !cmd_events.empty() ? cmd_events.front().run_side : default_run_side;
+      const std::string viol_loc =
+          !cmd_events.empty() ? event_locator(cmd_events.front(), cmd) : cmd.raw_locator;
+      add_violation(viol_side, InvariantViolationKind::ProRataFormulaViolation,
+                    pos, cmd.biz_seq, order.order_id, *pro_rata_err, viol_loc);
+    }
+  }
+
+  for (const auto& ev : cmd_events) {
+    if (ev.event_kind == TraceEventKind::BookDiagnostic ||
+        ev.event_kind == TraceEventKind::OrderAccepted) {
+      continue;
+    }
+    if (ev.event_kind == TraceEventKind::OrderCancelled) {
+      add_violation(ev.run_side, InvariantViolationKind::UnexpectedBookState,
+                    pos, cmd.biz_seq, ev.subject_order_id,
+                    "Unexpected OrderCancelled during NewLimit execution",
+                    event_locator(ev, cmd));
+      continue;
+    }
+    if (ev.event_kind != TraceEventKind::Trade) {
+      add_violation(ev.run_side, InvariantViolationKind::UnexpectedBookState,
+                    pos, cmd.biz_seq, ev.subject_order_id,
+                    "Unexpected event kind during NewLimit execution",
+                    event_locator(ev, cmd));
+      continue;
+    }
+
+    const auto taker_it = order_index_by_id.find(ev.subject_order_id);
+    const auto maker_it = order_index_by_id.find(ev.counterparty_order_id);
+    if (taker_it == order_index_by_id.end() || maker_it == order_index_by_id.end()) {
+      add_violation(ev.run_side, InvariantViolationKind::UnexpectedBookState,
+                    pos, cmd.biz_seq, ev.subject_order_id,
+                    "Trade references unknown taker/maker order_id (taker=" +
+                        ev.subject_order_id + ", maker=" + ev.counterparty_order_id + ")",
+                    event_locator(ev, cmd));
+      continue;
+    }
+
+    const size_t taker_idx = taker_it->second;
+    const size_t maker_idx = maker_it->second;
+    ShadowOrder& taker = shadow_orders[taker_idx];
+    ShadowOrder& maker = shadow_orders[maker_idx];
+
+    if (taker_idx != current_order_idx || taker_idx == maker_idx ||
+        !taker.accepted || !maker.accepted || taker.side == maker.side ||
+        maker.has_completed_cancel || ev.qty_lots <= 0 ||
+        taker.independent_active_qty < ev.qty_lots ||
+        maker.independent_active_qty < ev.qty_lots) {
+      add_violation(ev.run_side, InvariantViolationKind::UnexpectedBookState,
+                    pos, cmd.biz_seq, ev.subject_order_id,
+                    "Trade violates taker identity, order state, or quantity bounds (cmd_order=" +
+                        cmd.order_id + ", taker=" + taker.order_id +
+                        ", maker=" + maker.order_id + ", qty=" + std::to_string(ev.qty_lots) + ")",
+                    event_locator(ev, cmd));
+      continue;
+    }
+
+    if (ev.price_ticks != maker.price_ticks) {
+      add_violation(ev.run_side, InvariantViolationKind::PriceRuleViolation,
+                    pos, cmd.biz_seq, maker.order_id,
+                    "Trade price " + std::to_string(ev.price_ticks) +
+                        " != maker resting limit price " + std::to_string(maker.price_ticks) +
+                        " (taker=" + taker.order_id + ", maker=" + maker.order_id + ")",
+                    event_locator(ev, cmd));
+    }
+
+    const bool crosses =
+        (taker.side == OrderSide::Buy && taker.price_ticks >= maker.price_ticks) ||
+        (taker.side == OrderSide::Sell && taker.price_ticks <= maker.price_ticks);
+    if (!crosses) {
+      add_violation(ev.run_side, InvariantViolationKind::PriceRuleViolation,
+                    pos, cmd.biz_seq, taker.order_id,
+                    "Trade does not satisfy limit price crossing between taker " +
+                        taker.order_id + " (" + std::to_string(taker.price_ticks) +
+                        ") and maker " + maker.order_id + " (" +
+                        std::to_string(maker.price_ticks) + ")",
+                    event_locator(ev, cmd));
+    }
+
+    if (maker.side == OrderSide::Buy) {
+      const auto best_px = best_active_price(resting_bids, shadow_orders);
+      if (best_px.has_value() && *best_px > maker.price_ticks) {
+        add_violation(ev.run_side, InvariantViolationKind::PriceRuleViolation,
+                      pos, cmd.biz_seq, maker.order_id,
+                      "Trade bypassed better resting bid price " +
+                          std::to_string(*best_px) + " in favor of " +
+                          std::to_string(maker.price_ticks),
+                      event_locator(ev, cmd));
+      } else if (!is_pro_rata) {
+        const ShadowOrder* expected_earliest =
+            earliest_active_at_price(resting_bids, maker.price_ticks, shadow_orders);
+        if (expected_earliest != nullptr && expected_earliest->input_pos < maker.input_pos) {
+          add_violation(ev.run_side, InvariantViolationKind::FifoPriorityViolation,
+                        pos, cmd.biz_seq, maker.order_id,
+                        "FIFO priority violated at input_pos=" + std::to_string(pos) +
+                            ": taker=" + taker.order_id +
+                            ", actual_maker=" + maker.order_id +
+                            "(input_pos=" + std::to_string(maker.input_pos) +
+                            ",biz_seq=" + std::to_string(maker.biz_seq) +
+                            "), expected_earliest_maker=" + expected_earliest->order_id +
+                            "(input_pos=" + std::to_string(expected_earliest->input_pos) +
+                            ",biz_seq=" + std::to_string(expected_earliest->biz_seq) + ")",
+                        event_locator(ev, cmd));
+        }
+      }
+    } else if (maker.side == OrderSide::Sell) {
+      const auto best_px = best_active_price(resting_asks, shadow_orders);
+      if (best_px.has_value() && *best_px < maker.price_ticks) {
+        add_violation(ev.run_side, InvariantViolationKind::PriceRuleViolation,
+                      pos, cmd.biz_seq, maker.order_id,
+                      "Trade bypassed better resting ask price " +
+                          std::to_string(*best_px) + " in favor of " +
+                          std::to_string(maker.price_ticks),
+                      event_locator(ev, cmd));
+      } else if (!is_pro_rata) {
+        const ShadowOrder* expected_earliest =
+            earliest_active_at_price(resting_asks, maker.price_ticks, shadow_orders);
+        if (expected_earliest != nullptr && expected_earliest->input_pos < maker.input_pos) {
+          add_violation(ev.run_side, InvariantViolationKind::FifoPriorityViolation,
+                        pos, cmd.biz_seq, maker.order_id,
+                        "FIFO priority violated at input_pos=" + std::to_string(pos) +
+                            ": taker=" + taker.order_id +
+                            ", actual_maker=" + maker.order_id +
+                            "(input_pos=" + std::to_string(maker.input_pos) +
+                            ",biz_seq=" + std::to_string(maker.biz_seq) +
+                            "), expected_earliest_maker=" + expected_earliest->order_id +
+                            "(input_pos=" + std::to_string(expected_earliest->input_pos) +
+                            ",biz_seq=" + std::to_string(expected_earliest->biz_seq) + ")",
+                        event_locator(ev, cmd));
+        }
+      }
+    }
+
+    taker.q_filled += ev.qty_lots;
+    taker.independent_active_qty -= ev.qty_lots;
+    maker.q_filled += ev.qty_lots;
+    maker.independent_active_qty -= ev.qty_lots;
+
+    if (maker.independent_active_qty == 0) {
+      if (maker.side == OrderSide::Buy) {
+        remove_from_book(resting_bids, maker.price_ticks, maker_idx);
+      } else if (maker.side == OrderSide::Sell) {
+        remove_from_book(resting_asks, maker.price_ticks, maker_idx);
+      }
+    }
+  }
+
+  if (shadow_orders[current_order_idx].independent_active_qty > 0) {
+    if (!is_pro_rata) {
+      if (shadow_orders[current_order_idx].side == OrderSide::Buy) {
+        const auto best_ask = best_active_price(resting_asks, shadow_orders);
+        if (best_ask.has_value() && shadow_orders[current_order_idx].price_ticks >= *best_ask) {
+          add_violation(default_run_side, InvariantViolationKind::PriceRuleViolation,
+                        pos, cmd.biz_seq, shadow_orders[current_order_idx].order_id,
+                        "Resting buy order " + shadow_orders[current_order_idx].order_id +
+                            " at price " + std::to_string(shadow_orders[current_order_idx].price_ticks) +
+                            " crosses opposing best ask " + std::to_string(*best_ask) +
+                            " without matching",
+                        cmd.raw_locator);
+        }
+      } else if (shadow_orders[current_order_idx].side == OrderSide::Sell) {
+        const auto best_bid = best_active_price(resting_bids, shadow_orders);
+        if (best_bid.has_value() && shadow_orders[current_order_idx].price_ticks <= *best_bid) {
+          add_violation(default_run_side, InvariantViolationKind::PriceRuleViolation,
+                        pos, cmd.biz_seq, shadow_orders[current_order_idx].order_id,
+                        "Resting sell order " + shadow_orders[current_order_idx].order_id +
+                            " at price " + std::to_string(shadow_orders[current_order_idx].price_ticks) +
+                            " crosses opposing best bid " + std::to_string(*best_bid) +
+                            " without matching",
+                        cmd.raw_locator);
+        }
+      }
+    }
+    if (shadow_orders[current_order_idx].side == OrderSide::Buy) {
+      insert_by_arrival_pos(resting_bids[shadow_orders[current_order_idx].price_ticks],
+                            current_order_idx, shadow_orders);
+    } else if (shadow_orders[current_order_idx].side == OrderSide::Sell) {
+      insert_by_arrival_pos(resting_asks[shadow_orders[current_order_idx].price_ticks],
+                            current_order_idx, shadow_orders);
+    }
+  }
+}
+
+void evaluate_cancel_command(const OrderCommand& cmd,
+                             const CommandEndMarker& marker,
+                             const std::vector<TraceEvent>& cmd_events,
+                             ShadowEvalState& st) {
+  const uint64_t pos = cmd.input_pos;
+  const auto target_it = st.order_index_by_id.find(cmd.order_id);
+
+  if (marker.end_status == CommandEndStatus::Rejected) {
+    for (const auto& ev : cmd_events) {
+      if (ev.event_kind == TraceEventKind::OrderCancelled) {
+        st.add_violation(ev.run_side, InvariantViolationKind::UnexpectedBookState,
+                         pos, cmd.biz_seq, ev.subject_order_id,
+                         "Rejected Cancel command emitted OrderCancelled event",
+                         event_locator(ev, cmd));
+      }
+    }
+    return;
+  }
+
+  if (marker.end_status != CommandEndStatus::Completed) {
+    return;
+  }
+
+  bool saw_cancelled_event = false;
+  for (const auto& ev : cmd_events) {
+    if (ev.event_kind == TraceEventKind::BookDiagnostic) {
+      continue;
+    }
+    if (ev.event_kind != TraceEventKind::OrderCancelled) {
+      st.add_violation(ev.run_side, InvariantViolationKind::UnexpectedBookState,
+                       pos, cmd.biz_seq, ev.subject_order_id,
+                       "Completed Cancel emitted non-OrderCancelled event",
+                       event_locator(ev, cmd));
+      continue;
+    }
+
+    saw_cancelled_event = true;
+    const auto subj_it = st.order_index_by_id.find(ev.subject_order_id);
+    if (subj_it == st.order_index_by_id.end()) {
+      st.add_violation(ev.run_side, InvariantViolationKind::UnexpectedBookState,
+                       pos, cmd.biz_seq, ev.subject_order_id,
+                       "OrderCancelled references unknown order_id: " + ev.subject_order_id,
+                       event_locator(ev, cmd));
+      continue;
+    }
+
+    const size_t subj_idx = subj_it->second;
+    ShadowOrder& subj = st.shadow_orders[subj_idx];
+    if (!subj.accepted || ev.subject_order_id != cmd.order_id ||
+        subj.independent_active_qty <= 0 || ev.qty_lots <= 0 ||
+        ev.qty_lots > subj.independent_active_qty) {
+      st.add_violation(ev.run_side, InvariantViolationKind::UnexpectedBookState,
+                       pos, cmd.biz_seq, subj.order_id,
+                       "OrderCancelled quantity or target mismatches shadow order state (order=" +
+                           subj.order_id + ", qty=" + std::to_string(ev.qty_lots) +
+                           ", independent_active=" +
+                           std::to_string(subj.independent_active_qty) + ")",
+                       event_locator(ev, cmd));
+      continue;
+    }
+
+    if (ev.qty_lots != subj.independent_active_qty) {
+      subj.cancel_completeness_ok = false;
+      st.add_violation(ev.run_side, InvariantViolationKind::CancelCompletenessViolation,
+                       pos, cmd.biz_seq, subj.order_id,
+                       "Cancel did not clear full remaining active qty for order " +
+                           subj.order_id + " (cancelled=" + std::to_string(ev.qty_lots) +
+                           ", remaining=" + std::to_string(subj.independent_active_qty) + ")",
+                       event_locator(ev, cmd));
+    }
+
+    subj.q_cancelled += ev.qty_lots;
+    subj.independent_active_qty -= ev.qty_lots;
+    subj.has_completed_cancel = true;
+    if (subj.independent_active_qty == 0) {
+      if (subj.side == OrderSide::Buy) {
+        remove_from_book(st.resting_bids, subj.price_ticks, subj_idx);
+      } else if (subj.side == OrderSide::Sell) {
+        remove_from_book(st.resting_asks, subj.price_ticks, subj_idx);
+      }
+    }
+  }
+
+  if (!saw_cancelled_event) {
+    if (target_it != st.order_index_by_id.end()) {
+      st.shadow_orders[target_it->second].cancel_completeness_ok = false;
+    }
+    st.add_violation(st.default_run_side, InvariantViolationKind::CancelCompletenessViolation,
+                     pos, cmd.biz_seq, cmd.order_id,
+                     "Cancel command completed at input_pos=" + std::to_string(pos) +
+                         " without emitting OrderCancelled event for order " + cmd.order_id,
+                     cmd.raw_locator);
+  } else if (target_it != st.order_index_by_id.end()) {
+    ShadowOrder& target = st.shadow_orders[target_it->second];
+    if (target.independent_active_qty != 0 && target.cancel_completeness_ok) {
+      target.cancel_completeness_ok = false;
+      st.add_violation(st.default_run_side, InvariantViolationKind::CancelCompletenessViolation,
+                       pos, cmd.biz_seq, target.order_id,
+                       "Completed Cancel left independent_active_qty=" +
+                           std::to_string(target.independent_active_qty) +
+                           " for order " + target.order_id,
+                       cmd.raw_locator);
+    }
+  }
+}
+
+void finalize_order_accounting(const ExecutionRecord& record,
+                               const std::vector<UnknownSpan>& side_unknown_spans,
+                               ShadowEvalState& st) {
   const StateSample* eor = find_end_of_run_sample(record);
   const std::map<std::string, int64_t>& reported_map =
       (eor != nullptr && !eor->reported_active_qty_by_order.empty())
@@ -945,8 +761,8 @@ InvariantEvaluationResult OrderBookInvariantsEvaluator::Evaluate(
   const bool side_incomplete =
       !record.mcap_read_ok || !record.has_clean_eof_summary || record.has_truncated_tail;
 
-  result.order_accountings.reserve(shadow_orders.size());
-  for (const auto& so : shadow_orders) {
+  st.result.order_accountings.reserve(st.shadow_orders.size());
+  for (const auto& so : st.shadow_orders) {
     OrderAccounting acct;
     acct.order_id = so.order_id;
     acct.biz_seq = so.biz_seq;
@@ -976,16 +792,11 @@ InvariantEvaluationResult OrderBookInvariantsEvaluator::Evaluate(
     } else {
       acct.reported_active_qty = 0;
     }
-
-    if (raw_it != raw_map.end()) {
-      acct.raw_open_qty = raw_it->second;
-    } else {
-      acct.raw_open_qty = 0;
-    }
+    acct.raw_open_qty = (raw_it != raw_map.end()) ? raw_it->second : 0;
 
     if (is_indeterminate) {
       acct.conservation_status = ConservationStatus::Indeterminate;
-      result.order_accountings.push_back(std::move(acct));
+      st.result.order_accountings.push_back(std::move(acct));
       continue;
     }
 
@@ -1012,7 +823,7 @@ InvariantEvaluationResult OrderBookInvariantsEvaluator::Evaluate(
       acct.conservation_status = ConservationStatus::Violated;
       if (!eq1_self_conservation || !eq2_mapping_consistent) {
         InvariantViolation v;
-        v.run_side = default_run_side;
+        v.run_side = st.default_run_side;
         v.kind = InvariantViolationKind::ConservationViolation;
         v.input_pos = so.input_pos;
         v.biz_seq = so.biz_seq;
@@ -1028,14 +839,123 @@ InvariantEvaluationResult OrderBookInvariantsEvaluator::Evaluate(
                     ", independent_active_qty=" + std::to_string(acct.independent_active_qty) +
                     ", raw_open_qty=" + std::to_string(acct.raw_open_qty) + ")";
         v.accounting_snapshot = acct;
-        result.violations.push_back(std::move(v));
+        st.result.violations.push_back(std::move(v));
       }
     }
 
-    result.order_accountings.push_back(std::move(acct));
+    st.result.order_accountings.push_back(std::move(acct));
+  }
+}
+
+} // namespace
+
+InvariantEvaluationResult OrderBookInvariantsEvaluator::Evaluate(
+    const ExecutionRecord& record,
+    const std::vector<UnknownSpan>& side_unknown_spans) const {
+  ShadowEvalState st;
+  st.default_run_side = infer_run_side(record, side_unknown_spans);
+
+  std::map<uint64_t, CommandEndMarker> markers_by_pos;
+  for (const auto& marker : record.end_markers) {
+    markers_by_pos[marker.input_pos] = marker;
   }
 
-  return result;
+  std::map<uint64_t, std::vector<TraceEvent>> events_by_pos;
+  for (const auto& ev : record.events) {
+    events_by_pos[ev.input_pos].push_back(ev);
+  }
+  for (auto& [pos, vec] : events_by_pos) {
+    (void)pos;
+    std::stable_sort(vec.begin(), vec.end(), [](const TraceEvent& a, const TraceEvent& b) {
+      return a.output_ordinal < b.output_ordinal;
+    });
+  }
+
+  std::map<uint64_t, bool> valid_cmd_positions;
+  for (const auto& cmd : record.actual_consumed_sequence) {
+    valid_cmd_positions[cmd.input_pos] = true;
+  }
+  for (const auto& [pos, vec] : events_by_pos) {
+    if (valid_cmd_positions.find(pos) == valid_cmd_positions.end()) {
+      for (const auto& ev : vec) {
+        st.add_violation(ev.run_side, InvariantViolationKind::UnexpectedBookState,
+                         pos, ev.biz_seq, ev.subject_order_id,
+                         "TraceEvent at input_pos=" + std::to_string(pos) +
+                             " has no matching command in actual_consumed_sequence",
+                         ev.raw_locator);
+      }
+    }
+  }
+
+  const std::vector<TraceEvent> empty_events;
+  for (const auto& cmd : record.actual_consumed_sequence) {
+    const uint64_t pos = cmd.input_pos;
+    const auto marker_it = markers_by_pos.find(pos);
+    const bool has_valid_marker =
+        (marker_it != markers_by_pos.end() &&
+         marker_it->second.end_status != CommandEndStatus::Aborted &&
+         marker_it->second.end_status != CommandEndStatus::MissingEndMarker);
+
+    size_t current_order_idx = static_cast<size_t>(-1);
+    if (cmd.cmd_type == CommandType::NewLimit) {
+      if (st.order_index_by_id.find(cmd.order_id) != st.order_index_by_id.end()) {
+        if (has_valid_marker) {
+          const CommandEndMarker& dup_marker = marker_it->second;
+          const auto dup_ev_it = events_by_pos.find(pos);
+          bool has_side_effect = false;
+          if (dup_ev_it != events_by_pos.end()) {
+            for (const auto& ev : dup_ev_it->second) {
+              if (ev.event_kind == TraceEventKind::OrderAccepted ||
+                  ev.event_kind == TraceEventKind::Trade ||
+                  ev.event_kind == TraceEventKind::OrderCancelled) {
+                has_side_effect = true;
+                break;
+              }
+            }
+          }
+          if (dup_marker.end_status != CommandEndStatus::Rejected || has_side_effect) {
+            st.add_violation(st.default_run_side, InvariantViolationKind::UnexpectedBookState,
+                             pos, cmd.biz_seq, cmd.order_id,
+                             "Duplicate NewLimit order_id was not cleanly rejected: " + cmd.order_id,
+                             cmd.raw_locator);
+          }
+        }
+        continue;
+      }
+
+      ShadowOrder so;
+      so.order_id = cmd.order_id;
+      so.biz_seq = cmd.biz_seq;
+      so.input_pos = pos;
+      so.side = cmd.side;
+      so.price_ticks = cmd.price_ticks;
+      so.initial_qty = cmd.qty_lots;
+      so.raw_locator = cmd.raw_locator;
+      so.has_valid_end_marker = has_valid_marker;
+
+      current_order_idx = st.shadow_orders.size();
+      st.shadow_orders.push_back(std::move(so));
+      st.order_index_by_id.emplace(cmd.order_id, current_order_idx);
+    }
+
+    if (!has_valid_marker) {
+      continue;
+    }
+
+    const CommandEndMarker& marker = marker_it->second;
+    const auto ev_it = events_by_pos.find(pos);
+    const std::vector<TraceEvent>& cmd_events =
+        (ev_it != events_by_pos.end()) ? ev_it->second : empty_events;
+
+    if (cmd.cmd_type == CommandType::NewLimit) {
+      evaluate_new_limit_command(record, cmd, marker, cmd_events, current_order_idx, st);
+    } else if (cmd.cmd_type == CommandType::Cancel) {
+      evaluate_cancel_command(cmd, marker, cmd_events, st);
+    }
+  }
+
+  finalize_order_accounting(record, side_unknown_spans, st);
+  return st.result;
 }
 
 } // namespace replaydelta::adapters::orderbook

@@ -20,21 +20,6 @@ namespace replaydelta::adapters::orderbook {
 
 namespace {
 
-using replaydelta::core::CommandEndStatus;
-using replaydelta::core::CommandType;
-using replaydelta::core::kMaxSafePrice;
-using replaydelta::core::kMaxSafeQty;
-using replaydelta::core::OrderBookStepResult;
-using replaydelta::core::OrderCommand;
-using replaydelta::core::OrderSide;
-using replaydelta::core::PriceLevelSnapshot;
-using replaydelta::core::RestingOrderEntry;
-using replaydelta::core::RunSide;
-using replaydelta::core::SamplePoint;
-using replaydelta::core::StateSample;
-using replaydelta::core::TraceEvent;
-using replaydelta::core::TraceEventKind;
-using replaydelta::core::VisibilityScope;
 
 struct RefOrder {
   std::string order_id;
@@ -621,7 +606,7 @@ std::string ReferenceBookAdapter::CaptureFullSnapshot(uint64_t at_seq) const {
     orders_arr.push_back(nlohmann::json{
         {"order_id", o.order_id},
         {"biz_seq", o.biz_seq},
-        {"side", std::string(replaydelta::core::to_string(o.side))},
+        {"side", std::string(to_string(o.side))},
         {"price_ticks", o.price_ticks},
         {"initial_qty", o.initial_qty},
         {"filled_qty", o.filled_qty},
@@ -719,7 +704,7 @@ bool ReferenceBookAdapter::RestoreFullSnapshot(const std::string& state_blob,
         error = "Snapshot order has negative or non-integer biz_seq";
         return false;
       }
-      const auto parsed_side = replaydelta::core::parse_order_side(oj.at("side").get<std::string>());
+      const auto parsed_side = parse_order_side(oj.at("side").get<std::string>());
       if (!parsed_side.has_value()) {
         error = "Snapshot order has invalid side";
         return false;

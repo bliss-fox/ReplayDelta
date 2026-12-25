@@ -2,6 +2,34 @@
 
 All notable changes to ReplayDelta are documented in this file.
 
+## [v0.7.0] - 2026-12-25
+
+Major streamlining and product-completeness release refactoring ReplayDelta from a multi-phase prototype into a cohesive, zero-setup C++20 deterministic replay and differential verification tool.
+
+### Added
+
+- **Unified Domain-Agnostic Core (`src/core/`)**:
+  - Arbitrary-precision `BigDecimal` engine (fixed & scientific notation, overflow-free exact arithmetic, symmetric absolute/relative tolerances).
+  - Zero-boilerplate generic JSONL / JSON-array `DiffEngine` (`replaydelta diff`) with positional and `--key` alignment, global & per-field tolerances, dotted `--ignore` paths, input/output attribution separation, `_end` truncation detection, and built-in `--chunk-size` SHA-256 localization.
+  - Declarative `RuleEngine` (`--rules rules.json`) evaluated independently on both sides supporting `conservation`, `bounds`, `monotonic`, `non_negative`, and `required_fields` with optional `when` filters.
+  - Cross-platform `ExternalProcess` runner (`replaydelta run --baseline-cmd ... --candidate-cmd ...`) using Win32 `CreateProcessW` / POSIX `fork`+`execvp` with async pipe draining and hard timeout termination.
+  - Runnable dependency-aware `ddmin` reducer (`replaydelta reduce`) writing directly executable minimized traces (`--out minimal.jsonl` or `reduced_case.json` + `reduced_input.mcap`) with automatic re-verification.
+  - Unified `rd.report.v2` report model, crisp terminal summary, and zero-dependency single-file interactive HTML diff report (`report.html`) with strict XSS/`</script>` escaping.
+- **Packaging & Zero-Setup Build**:
+  - Vendored lightweight `nlohmann/json`, `mcap`, and `liquibook` headers/sources under `third_party/` (~1.22 MiB / 1.28 MB total) plus standard CMake `FetchContent` resolution for `sqlite3` (3.50.4) and `Catch2` (v3.16.1, tests only) with optional local cache / system SQLite3 support.
+  - Added `--version` / `-V`, `CMake install()` rules, `cases/generic_jsonl_demo/`, and slim 3-OS CI/Release workflows.
+
+### Changed
+
+- **CLI & Exit Codes**: Consolidated 19 phase-oriented subcommands into 6 orthogonal commands (`diff`, `run`, `reduce`, `orderbook`, `genesis`, `export-tracedesk`) and 5 clear exit codes (`0` `MATCH`, `10` `DIFF`, `11` `RULE_VIOLATION`, `12` `NOT_COMPARABLE`, `2` `ERROR`).
+- **In-Process OrderBook, MCAP & SQLite WAL Recovery**: Moved OrderBook types/MCAP I/O out of `src/core/` into `src/adapters/orderbook/`, removed `LegacyCrossTextV1`, split `OrderBookInvariantsEvaluator::Evaluate()`, and eliminated all self-subprocess spawning in favor of fast in-process execution bridged to unified `rd.report.v2` & HTML reports.
+- **Generalized Genesis Plugin & Lean TraceDesk Exporter**: Replaced hardcoded falling-plate Genesis importers and dual 1k+ LOC auditors (~4,720 L) with a generalized ~560 L recursive parameter & trajectory plugin compatible with arbitrary mechanisms; slimmed TraceDesk export (~270 L) to emit `Genesis/runs.json` (`schema: 1`, `closed: true`) + `ReplayDelta/report.{json,html}` from any `rd.report.v2` report.
+- **Documentation & Tests**: Collapsed docs into `README.md`, `docs/design.md`, and slim `AGENTS.md`; replaced 18 phase test files (~8.1s) with 7 fast modular CTest suites (~1.0s).
+
+### Removed
+
+- Removed frozen `experiments/`, `src/bench/`, `scripts/` (`prepare_deps.py`, `build.ps1`, `build.sh`), `third_party/lock.json`, `CMakePresets.json`, self-subprocess isolation (`verify-repeat`, `recovery-worker`, `pipeline`), `EvidenceBundle` / `td.review.*.v0.2` ceremony, legacy phase fixtures (`cases/phase3_protocols/`, `cases/phase6_timing/`), and redundant historical docs (preserved in Git history).
+
 ## [v0.6.1] - 2026-12-25
 
 Security, anti-masking, and cross-file integrity hardening release closing all 26 findings (`P0-1`–`P0-9`, `P1-1`–`P1-11`, `P2-1`–`P2-6`) from the v0.6.0 independent read-only audit — with zero new third-party dependencies and zero modifications to `experiments/` or external repositories.

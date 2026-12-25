@@ -1,6 +1,6 @@
 #pragma once
 
-#include "replaydelta/core/interfaces/i_order_book_adapter.hpp"
+#include "replaydelta/adapters/orderbook/interfaces.hpp"
 
 #include <cstdint>
 #include <memory>
@@ -8,7 +8,7 @@
 
 namespace replaydelta::adapters::orderbook {
 
-class LiquibookAdapter final : public replaydelta::core::IOrderBookAdapter {
+class LiquibookAdapter final : public IOrderBookAdapter {
 public:
   explicit LiquibookAdapter(std::string fault_profile = "none");
   ~LiquibookAdapter() override;
@@ -20,14 +20,14 @@ public:
 
   std::string EngineId() const override;
 
-  replaydelta::core::OrderBookStepResult ApplyCommand(
-      const replaydelta::core::OrderCommand& cmd,
-      replaydelta::core::RunSide run_side) override;
+  OrderBookStepResult ApplyCommand(
+      const OrderCommand& cmd,
+      RunSide run_side) override;
 
-  replaydelta::core::StateSample CaptureStateSample(
-      replaydelta::core::SamplePoint point,
+  StateSample CaptureStateSample(
+      SamplePoint point,
       uint64_t after_input_pos,
-      replaydelta::core::VisibilityScope requested_scope) const override;
+      VisibilityScope requested_scope) const override;
 
 private:
   struct Impl;

@@ -1,0 +1,6 @@
+{"step":1,"time_ms":0,"input":{"cmd":"init","load_n":10.0},"energy_in_j":10.000,"ke_j":0.000,"pe_j":10.000,"temp_c":25.00}
+{"step":2,"time_ms":100,"input":{"cmd":"ramp","load_n":12.5},"energy_in_j":12.500,"ke_j":3.250,"pe_j":9.250,"temp_c":31.20}
+{"step":3,"time_ms":200,"input":{"cmd":"hold","load_n":12.5},"energy_in_j":12.500,"ke_j":5.500,"pe_j":7.000,"temp_c":43.75}
+{"step":4,"time_ms":300,"input":{"cmd":"hold","load_n":12.5},"energy_in_j":12.500,"ke_j":7.100,"pe_j":5.400,"temp_c":51.80}
+{"step":5,"time_ms":400,"input":{"cmd":"stop","load_n":0.0},"energy_in_j":12.500,"ke_j":8.250,"pe_j":4.500,"temp_c":55.00}
+{"_end":true,"count":5}

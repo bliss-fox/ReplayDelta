@@ -1,9 +1,0 @@
-{
-  "schema_version": "rd.timing.case.v1",
-  "case_id": "timing_missing_actuator_obs",
-  "description": "Missing actuator effective_step observation (step=null) from TraceDesk timing.md T2 / r2: MUST return IncompleteEvidence (exit 12) and never assume compliance.",
-  "required_qualification_level": "LevelB_FullInitialRerun",
-  "matcher_key": "command",
-  "baseline_trace_path": "baseline_trace.jsonl",
-  "candidate_trace_path": "candidate_trace.jsonl"
-}

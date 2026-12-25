@@ -12,21 +12,6 @@ namespace replaydelta::adapters::orderbook {
 
 namespace {
 
-using replaydelta::core::CommandEndStatus;
-using replaydelta::core::CommandType;
-using replaydelta::core::kMaxSafePrice;
-using replaydelta::core::kMaxSafeQty;
-using replaydelta::core::OrderBookStepResult;
-using replaydelta::core::OrderCommand;
-using replaydelta::core::OrderSide;
-using replaydelta::core::PriceLevelSnapshot;
-using replaydelta::core::RestingOrderEntry;
-using replaydelta::core::RunSide;
-using replaydelta::core::SamplePoint;
-using replaydelta::core::StateSample;
-using replaydelta::core::TraceEvent;
-using replaydelta::core::TraceEventKind;
-using replaydelta::core::VisibilityScope;
 
 struct TrackedOrder final : public liquibook::simple::SimpleOrder {
   TrackedOrder(std::string id,
