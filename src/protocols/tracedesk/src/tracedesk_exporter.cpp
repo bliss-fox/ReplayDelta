@@ -20,13 +20,13 @@ bool ensure_dirs(const std::filesystem::path& dir, std::string& error) {
   std::error_code ec;
   if (std::filesystem::exists(dir, ec)) {
     if (!std::filesystem::is_directory(dir, ec)) {
-      error = "Path exists and is not a directory: " + dir.string();
+      error = "Path exists and is not a directory: " + replaydelta::core::PathToUtf8(dir);
       return false;
     }
     return true;
   }
   if (!std::filesystem::create_directories(dir, ec) && ec) {
-    error = "Failed creating directory '" + dir.string() + "': " + ec.message();
+    error = "Failed creating directory '" + replaydelta::core::PathToUtf8(dir) + "': " + ec.message();
     return false;
   }
   return true;
@@ -44,13 +44,13 @@ bool atomic_write_text(const std::filesystem::path& final_path,
   {
     std::ofstream ofs(part_path, std::ios::binary | std::ios::trunc);
     if (!ofs.is_open()) {
-      error = "Failed opening staging file for atomic write: " + part_path.string();
+      error = "Failed opening staging file for atomic write: " + replaydelta::core::PathToUtf8(part_path);
       return false;
     }
     ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
     ofs.flush();
     if (!ofs.good()) {
-      error = "Failed writing staging file: " + part_path.string();
+      error = "Failed writing staging file: " + replaydelta::core::PathToUtf8(part_path);
       return false;
     }
   }
@@ -71,7 +71,7 @@ bool atomic_write_text(const std::filesystem::path& final_path,
   if (ec) {
     std::error_code rm_part_ec;
     std::filesystem::remove(part_path, rm_part_ec);
-    error = "Atomic rename failed for '" + final_path.string() + "': " + ec.message();
+    error = "Atomic rename failed for '" + replaydelta::core::PathToUtf8(final_path) + "': " + ec.message();
     return false;
   }
   return true;
@@ -80,7 +80,7 @@ bool atomic_write_text(const std::filesystem::path& final_path,
 bool read_bytes(const std::filesystem::path& p, std::string& out, std::string& error) {
   std::ifstream ifs(p, std::ios::binary);
   if (!ifs.is_open()) {
-    error = "Failed to open file: " + p.string();
+    error = "Failed to open file: " + replaydelta::core::PathToUtf8(p);
     return false;
   }
   std::ostringstream ss;
@@ -539,7 +539,7 @@ bool TraceDeskExporter::ExportReviewContract(const EvidenceBundle& bundle,
       std::error_code rm_ec;
       std::filesystem::remove(dec_path, rm_ec);
       if (rm_ec) {
-        error = "Failed removing stale/obsolete decision file '" + dec_path.string() + "': " + rm_ec.message();
+        error = "Failed removing stale/obsolete decision file '" + replaydelta::core::PathToUtf8(dec_path) + "': " + rm_ec.message();
         return false;
       }
     }

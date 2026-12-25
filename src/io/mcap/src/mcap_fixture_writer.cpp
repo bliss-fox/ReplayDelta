@@ -1,5 +1,7 @@
 #include "replaydelta/io/mcap/mcap_fixture_writer.hpp"
 
+#include "replaydelta/core/util/utf8_path.hpp"
+
 #ifndef MCAP_PUBLIC
 #define MCAP_PUBLIC
 #endif
@@ -38,14 +40,14 @@ bool McapFixtureWriter::WriteRawMessages(const std::filesystem::path& output_pat
     std::error_code ec;
     std::filesystem::create_directories(output_path.parent_path(), ec);
     if (ec) {
-      error = "Failed to create parent directory for " + output_path.string() + ": " + ec.message();
+      error = "Failed to create parent directory for " + replaydelta::core::PathToUtf8(output_path) + ": " + ec.message();
       return false;
     }
   }
 
   std::ofstream ofs(output_path, std::ios::binary | std::ios::trunc);
   if (!ofs.is_open()) {
-    error = "Failed to open output MCAP file for writing: " + output_path.string();
+    error = "Failed to open output MCAP file for writing: " + replaydelta::core::PathToUtf8(output_path);
     return false;
   }
 
@@ -88,7 +90,7 @@ bool McapFixtureWriter::WriteRawMessages(const std::filesystem::path& output_pat
 
   ofs.flush();
   if (!ofs.good()) {
-    error = "Failed while flushing output MCAP file: " + output_path.string();
+    error = "Failed while flushing output MCAP file: " + replaydelta::core::PathToUtf8(output_path);
     return false;
   }
 

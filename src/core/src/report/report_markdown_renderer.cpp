@@ -1,4 +1,5 @@
 #include "replaydelta/core/report/report_markdown_renderer.hpp"
+#include "replaydelta/core/util/utf8_path.hpp"
 
 #include <fstream>
 #include <sstream>
@@ -285,14 +286,14 @@ bool ReportMarkdownRenderer::WriteToFile(const ReportModel& model,
   }
   std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
   if (!ofs.is_open()) {
-    error = "Failed to open report Markdown file for writing: " + path.string();
+    error = "Failed to open report Markdown file for writing: " + PathToUtf8(path);
     return false;
   }
   const std::string content = Render(model);
   ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
   ofs.flush();
   if (ofs.fail()) {
-    error = "Failed while writing report Markdown file: " + path.string();
+    error = "Failed while writing report Markdown file: " + PathToUtf8(path);
     return false;
   }
   return true;

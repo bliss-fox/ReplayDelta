@@ -304,7 +304,7 @@ bool EvidenceBundleManager::PackFromFiles(const std::filesystem::path& case_path
 
   std::ifstream rfs(report_json_path, std::ios::binary);
   if (!rfs.is_open()) {
-    error = "Failed to open report JSON: " + report_json_path.string();
+    error = "Failed to open report JSON: " + replaydelta::core::PathToUtf8(report_json_path);
     return false;
   }
   std::ostringstream rss;
@@ -319,11 +319,36 @@ bool EvidenceBundleManager::PackFromFiles(const std::filesystem::path& case_path
 
   const ExtractedReportMeta meta = extract_report_meta(rj);
 
-  // Enforce strict cross-file case_sha256 binding so unrelated case/report pairs cannot be packed!
-  if (!meta.case_sha256.empty() && meta.case_sha256 != *case_sha) {
+  // Enforce strict mandatory cross-file case_sha256 binding (fail closed when missing or mismatched!).
+  if (meta.case_sha256.empty()) {
+    error = "CaseSha256Missing: source report JSON is missing required case_sha256 binding field";
+    return false;
+  }
+  if (meta.case_sha256 != *case_sha) {
     error = "CaseSha256Conflict: source report case_sha256 ('" + meta.case_sha256 +
             "') does not match supplied case file SHA-256 ('" + *case_sha + "')";
     return false;
+  }
+
+  // Also cross-check case.json["case_id"] against report case_id when present.
+  {
+    std::ifstream cfs(case_path, std::ios::binary);
+    if (cfs.is_open()) {
+      std::ostringstream css;
+      css << cfs.rdbuf();
+      try {
+        const nlohmann::json cj = nlohmann::json::parse(css.str());
+        if (cj.is_object() && cj.contains("case_id") && cj["case_id"].is_string()) {
+          const std::string cid = cj["case_id"].get<std::string>();
+          if (!cid.empty() && !meta.case_id.empty() && cid != meta.case_id) {
+            error = "CaseIdConflict: case file case_id ('" + cid +
+                    "') does not match source report case_id ('" + meta.case_id + "')";
+            return false;
+          }
+        }
+      } catch (...) {
+      }
+    }
   }
 
   // Refuse packing synthetic t=0 checkpoint slices as formal LevelC_CheckpointResume bundles.
@@ -422,14 +447,14 @@ bool EvidenceBundleManager::SaveBundle(const EvidenceBundle& bundle,
   }
   std::ofstream ofs(out_path, std::ios::binary | std::ios::trunc);
   if (!ofs.is_open()) {
-    error = "Failed to open bundle output file: " + out_path.string();
+    error = "Failed to open bundle output file: " + replaydelta::core::PathToUtf8(out_path);
     return false;
   }
   const std::string text = bundle_to_json(bundle).dump(2) + "\n";
   ofs.write(text.data(), static_cast<std::streamsize>(text.size()));
   ofs.flush();
   if (!ofs.good()) {
-    error = "Failed writing bundle file: " + out_path.string();
+    error = "Failed writing bundle file: " + replaydelta::core::PathToUtf8(out_path);
     return false;
   }
   return true;
@@ -440,7 +465,7 @@ bool EvidenceBundleManager::LoadBundle(const std::filesystem::path& bundle_path,
                                        std::string& error) {
   std::ifstream ifs(bundle_path, std::ios::binary);
   if (!ifs.is_open()) {
-    error = "Failed to open EvidenceBundle: " + bundle_path.string();
+    error = "Failed to open EvidenceBundle: " + replaydelta::core::PathToUtf8(bundle_path);
     return false;
   }
   std::ostringstream ss;
@@ -522,7 +547,7 @@ bool EvidenceBundleManager::LoadConditionsJson(const std::filesystem::path& cond
                                                std::string& error) {
   std::ifstream ifs(cond_path, std::ios::binary);
   if (!ifs.is_open()) {
-    error = "Failed to open ConditionSnapshot JSON: " + cond_path.string();
+    error = "Failed to open ConditionSnapshot JSON: " + replaydelta::core::PathToUtf8(cond_path);
     return false;
   }
   std::ostringstream ss;
@@ -698,14 +723,15 @@ BundleVerificationResult EvidenceBundleManager::Verify(
           "Bundle core digest changed after human signoff (signed=" +
           bundle.human_signoff.bundle_core_sha256_at_signoff + ", current=" + cur_core + ")");
     }
-    if (!bundle.human_signoff.signoff_record_sha256.empty()) {
-      const std::string recomputed_signoff = ComputeSignoffRecordDigest(bundle.human_signoff);
-      if (bundle.human_signoff.signoff_record_sha256 != recomputed_signoff) {
-        res.integrity_ok = false;
-        res.signoff_binding_ok = false;
-        res.integrity_errors.push_back(
-            "human_signoff record digest mismatch (signoff fields modified after recording)");
-      }
+    const std::string recomputed_signoff = ComputeSignoffRecordDigest(bundle.human_signoff);
+    if (bundle.human_signoff.signoff_record_sha256.empty() ||
+        bundle.human_signoff.signoff_record_sha256 != recomputed_signoff) {
+      res.integrity_ok = false;
+      res.signoff_binding_ok = false;
+      res.integrity_errors.push_back(
+          bundle.human_signoff.signoff_record_sha256.empty()
+              ? "human_signoff missing required signoff_record_sha256 digest"
+              : "human_signoff record digest mismatch (signoff fields modified after recording)");
     }
   }
 
@@ -749,9 +775,30 @@ BundleVerificationResult EvidenceBundleManager::Verify(
             res.integrity_ok = false;
             res.integrity_errors.push_back("source_case_id disagrees with report JSON on disk");
           }
-          if (!meta.case_sha256.empty() && bundle.case_sha256 != meta.case_sha256) {
+          if (meta.case_sha256.empty()) {
+            res.integrity_ok = false;
+            res.integrity_errors.push_back("report JSON on disk is missing required case_sha256 binding field");
+          } else if (bundle.case_sha256 != meta.case_sha256) {
             res.integrity_ok = false;
             res.integrity_errors.push_back("five_tuple.case_sha256 disagrees with report JSON case_sha256 on disk");
+          }
+          if (case_path.has_value() && !meta.case_id.empty()) {
+            std::ifstream cfs(*case_path, std::ios::binary);
+            if (cfs.is_open()) {
+              std::ostringstream css;
+              css << cfs.rdbuf();
+              try {
+                const nlohmann::json cj = nlohmann::json::parse(css.str());
+                if (cj.is_object() && cj.contains("case_id") && cj["case_id"].is_string()) {
+                  const std::string cid = cj["case_id"].get<std::string>();
+                  if (!cid.empty() && cid != meta.case_id) {
+                    res.integrity_ok = false;
+                    res.integrity_errors.push_back("case JSON case_id on disk disagrees with report JSON case_id");
+                  }
+                }
+              } catch (...) {
+              }
+            }
           }
           if (meta.synthetic_checkpoint_slice &&
               bundle.qualification_level == "LevelC_CheckpointResume") {

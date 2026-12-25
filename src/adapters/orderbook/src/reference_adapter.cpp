@@ -710,7 +710,15 @@ bool ReferenceBookAdapter::RestoreFullSnapshot(const std::string& state_blob,
       }
       RefOrder o;
       o.order_id = oj.at("order_id").get<std::string>();
-      o.biz_seq = oj.at("biz_seq").get<uint64_t>();
+      const auto& biz_j = oj.at("biz_seq");
+      if (biz_j.is_number_unsigned()) {
+        o.biz_seq = biz_j.get<uint64_t>();
+      } else if (biz_j.is_number_integer() && biz_j.get<int64_t>() >= 0) {
+        o.biz_seq = static_cast<uint64_t>(biz_j.get<int64_t>());
+      } else {
+        error = "Snapshot order has negative or non-integer biz_seq";
+        return false;
+      }
       const auto parsed_side = replaydelta::core::parse_order_side(oj.at("side").get<std::string>());
       if (!parsed_side.has_value()) {
         error = "Snapshot order has invalid side";
@@ -812,12 +820,23 @@ bool ReferenceBookAdapter::RestoreFullSnapshot(const std::string& state_blob,
       }
     }
 
+    const auto& at_seq_j = j.at("at_seq");
+    uint64_t parsed_at_seq = 0;
+    if (at_seq_j.is_number_unsigned()) {
+      parsed_at_seq = at_seq_j.get<uint64_t>();
+    } else if (at_seq_j.is_number_integer() && at_seq_j.get<int64_t>() >= 0) {
+      parsed_at_seq = static_cast<uint64_t>(at_seq_j.get<int64_t>());
+    } else {
+      error = "Snapshot at_seq must be a non-negative integer";
+      return false;
+    }
+
     impl_->orders = std::move(new_orders);
     impl_->order_by_id = std::move(new_order_by_id);
     impl_->bids = std::move(new_bids);
     impl_->asks = std::move(new_asks);
     impl_->swap_first_two_buyers_triggered = false;
-    out_at_seq = j["at_seq"].get<uint64_t>();
+    out_at_seq = parsed_at_seq;
     return true;
   } catch (const std::exception& ex) {
     error = std::string("Malformed snapshot payload: ") + ex.what();

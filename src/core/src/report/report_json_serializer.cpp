@@ -1,6 +1,7 @@
 #include "replaydelta/core/report/report_json_serializer.hpp"
 
 #include "replaydelta/core/model/json_codecs.hpp"
+#include "replaydelta/core/util/utf8_path.hpp"
 
 #include <fstream>
 #include <system_error>
@@ -22,14 +23,14 @@ bool ReportJsonSerializer::WriteToFile(const ReportModel& model,
   }
   std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
   if (!ofs.is_open()) {
-    error = "Failed to open report JSON file for writing: " + path.string();
+    error = "Failed to open report JSON file for writing: " + PathToUtf8(path);
     return false;
   }
   const std::string content = Serialize(model, indent);
   ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
   ofs.flush();
   if (ofs.fail()) {
-    error = "Failed while writing report JSON file: " + path.string();
+    error = "Failed while writing report JSON file: " + PathToUtf8(path);
     return false;
   }
   return true;

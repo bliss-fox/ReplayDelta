@@ -1,4 +1,5 @@
 #include "replaydelta/core/util/sha256.hpp"
+#include "replaydelta/core/util/utf8_path.hpp"
 
 #include <array>
 #include <bit>
@@ -170,7 +171,7 @@ std::string sha256_hex(std::string_view text) {
 std::optional<std::string> sha256_file_hex(const std::filesystem::path& path, std::string& error) {
   std::ifstream ifs(path, std::ios::binary);
   if (!ifs.is_open()) {
-    error = "Failed to open file for SHA-256: " + path.string();
+    error = "Failed to open file for SHA-256: " + PathToUtf8(path);
     return std::nullopt;
   }
 
@@ -184,7 +185,7 @@ std::optional<std::string> sha256_file_hex(const std::filesystem::path& path, st
     }
   }
   if (ifs.bad()) {
-    error = "I/O error while reading file for SHA-256: " + path.string();
+    error = "I/O error while reading file for SHA-256: " + PathToUtf8(path);
     return std::nullopt;
   }
   return hasher.FinalHex();

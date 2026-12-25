@@ -1,6 +1,7 @@
 #include "replaydelta/core/pipeline/runner_orchestrator.hpp"
 
 #include "replaydelta/core/util/sha256.hpp"
+#include "replaydelta/core/util/utf8_path.hpp"
 
 #include <filesystem>
 #include <system_error>
@@ -66,7 +67,7 @@ RunnerResult RunnerOrchestrator::Run(const CaseManifest& manifest,
       !std::filesystem::is_regular_file(manifest.resolved_input_path, ec)) {
     result.exit_code = 2;
     result.preflight_failed = true;
-    result.error_message = "Input archive does not exist: " + manifest.resolved_input_path.string();
+    result.error_message = "Input archive does not exist: " + PathToUtf8(manifest.resolved_input_path);
     return result;
   }
 

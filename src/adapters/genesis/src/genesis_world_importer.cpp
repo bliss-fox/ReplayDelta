@@ -17,7 +17,7 @@ namespace {
 bool read_file_bytes(const std::filesystem::path& path, std::string& out, std::string& error) {
   std::ifstream ifs(path, std::ios::binary);
   if (!ifs.is_open()) {
-    error = "Failed to open Genesis world_release JSON: " + path.string();
+    error = "Failed to open Genesis world_release JSON: " + replaydelta::core::PathToUtf8(path);
     return false;
   }
   std::ostringstream ss;
@@ -29,13 +29,13 @@ bool read_file_bytes(const std::filesystem::path& path, std::string& out, std::s
 bool write_file_bytes(const std::filesystem::path& path, const std::string& content, std::string& error) {
   std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
   if (!ofs.is_open()) {
-    error = "Failed to open output file for writing: " + path.string();
+    error = "Failed to open output file for writing: " + replaydelta::core::PathToUtf8(path);
     return false;
   }
   ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
   ofs.flush();
   if (!ofs.good()) {
-    error = "Failed writing output file: " + path.string();
+    error = "Failed writing output file: " + replaydelta::core::PathToUtf8(path);
     return false;
   }
   return true;
@@ -547,13 +547,13 @@ bool GenesisWorldImporter::ImportWorldRunPair(const std::filesystem::path& basel
   const nlohmann::json* b_rec = find_record_by_revision(base_doc, options.baseline_revision);
   if (b_rec == nullptr) {
     error = "Baseline revision " + std::to_string(options.baseline_revision) +
-            " not found in " + baseline_world_json.string();
+            " not found in " + replaydelta::core::PathToUtf8(baseline_world_json);
     return false;
   }
   const nlohmann::json* c_rec = find_record_by_revision(cand_doc, options.candidate_revision);
   if (c_rec == nullptr) {
     error = "Candidate revision " + std::to_string(options.candidate_revision) +
-            " not found in " + candidate_world_json.string();
+            " not found in " + replaydelta::core::PathToUtf8(candidate_world_json);
     return false;
   }
 

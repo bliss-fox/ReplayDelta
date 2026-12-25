@@ -5,6 +5,9 @@
 namespace replaydelta::core {
 
 std::filesystem::path PathFromUtf8(std::string_view utf8) {
+  if (utf8.empty()) {
+    return {};
+  }
   std::u8string u8(reinterpret_cast<const char8_t*>(utf8.data()), utf8.size());
   return std::filesystem::path(u8);
 }

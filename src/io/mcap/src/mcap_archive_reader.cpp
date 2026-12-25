@@ -432,7 +432,7 @@ bool read_mcap_messages_pass(const std::filesystem::path& archive_path,
 
   UniqueFile file = open_binary_read(archive_path);
   if (!file) {
-    out_error = "Failed to open MCAP archive: " + archive_path.string();
+    out_error = "Failed to open MCAP archive: " + replaydelta::core::PathToUtf8(archive_path);
     return false;
   }
 

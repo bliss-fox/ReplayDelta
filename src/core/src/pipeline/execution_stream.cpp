@@ -19,7 +19,7 @@ ExecutionStreamWriter::ExecutionStreamWriter(const std::filesystem::path& path) 
   }
   stream_.open(path, std::ios::binary | std::ios::trunc);
   if (!stream_.is_open()) {
-    last_error_ = "Failed to open execution stream for writing: " + path.string();
+    last_error_ = "Failed to open execution stream for writing: " + PathToUtf8(path);
   }
 }
 

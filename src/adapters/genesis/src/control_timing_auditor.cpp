@@ -159,7 +159,7 @@ bool ControlTimingAuditor::LoadCase(const std::filesystem::path& case_json_path,
                                     std::string& error) {
   std::ifstream ifs(case_json_path, std::ios::binary);
   if (!ifs.is_open()) {
-    error = "Failed to open timing audit case: " + case_json_path.string();
+    error = "Failed to open timing audit case: " + replaydelta::core::PathToUtf8(case_json_path);
     return false;
   }
   std::ostringstream ss;

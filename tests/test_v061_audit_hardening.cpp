@@ -20,6 +20,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <limits>
@@ -164,6 +165,50 @@ TEST_CASE("v0.6.1 P0-2 & P1-9/P1-10: Cross-case stream grafting rejected; Eviden
   REQUIRE(bad_pair.exit_code == 2);
   REQUIRE(bad_pair.stderr_text.find("CaseSha256Conflict") != std::string::npos);
 
+  // P0-2b2: Stripping case_sha256 from report.json MUST fail both bundle-pack (exit 2) and bundle-verify (exit 18)!
+  {
+    auto stripped_rj = read_json_file(gen_out / "genesis_report.json");
+    stripped_rj.erase("case_sha256");
+    const auto stripped_rep = tmp.child("stripped_genesis_report.json");
+    write_text_file(stripped_rep, stripped_rj.dump(2) + "\n");
+    const CliRunResult strip_pack = run_cli({
+        "bundle-pack",
+        "--case", path_to_utf8(case_swap),
+        "--report", path_to_utf8(stripped_rep),
+        "--policy-id", "policy.badstrip",
+        "--level", "LevelB",
+        "--out", path_to_utf8(tmp.child("strip_pair.json"))});
+    REQUIRE(strip_pack.exit_code == 2);
+    REQUIRE(strip_pack.stderr_text.find("CaseSha256Missing") != std::string::npos);
+
+    // Even a forged bundle matching the stripped report's sha256 MUST fail bundle-verify (exit 18)!
+    const auto forged_src = tmp.child("forged_bundle_base.json");
+    REQUIRE(run_cli({
+                "bundle-pack",
+                "--case", path_to_utf8(gen_case),
+                "--report", path_to_utf8(gen_out / "genesis_report.json"),
+                "--policy-id", "policy.forged",
+                "--level", "LevelB",
+                "--out", path_to_utf8(forged_src)})
+                .exit_code == 0);
+    EvidenceBundle forged_bundle;
+    std::string lerr;
+    REQUIRE(EvidenceBundleManager::LoadBundle(forged_src, forged_bundle, lerr));
+    const auto stripped_sha = sha256_file_hex(stripped_rep, lerr);
+    REQUIRE(stripped_sha.has_value());
+    forged_bundle.report_json_sha256 = *stripped_sha;
+    for (auto& loc : forged_bundle.raw_evidence_locators) {
+      if (loc.role == "report_json") {
+        loc.sha256 = *stripped_sha;
+      }
+    }
+    forged_bundle.bundle_core_sha256 = EvidenceBundleManager::ComputeBundleCoreDigest(forged_bundle);
+    const BundleVerificationResult forged_ver =
+        EvidenceBundleManager::Verify(forged_bundle, gen_case, stripped_rep, std::nullopt);
+    REQUIRE(forged_ver.status == BundleValidityStatus::TamperedEvidence);
+    REQUIRE(forged_ver.exit_code == 18);
+  }
+
   // P0-2c: Conflicting conditions.input_sha256 MUST fail (InputSha256Conflict, exit 2).
   const auto bad_cond = tmp.child("bad_cond.json");
   write_text_file(bad_cond, R"json({
@@ -196,6 +241,49 @@ TEST_CASE("v0.6.1 P0-2 & P1-9/P1-10: Cross-case stream grafting rejected; Eviden
               "--level", "LevelB",
               "--out", path_to_utf8(good_bundle)})
               .exit_code == 0);
+
+  // P0-3: Tampering signed bundle human_signoff (with original OR emptied/deleted signoff_record_sha256) MUST fail exit 18!
+  {
+    const auto signed_bundle = tmp.child("signed_bundle.json");
+    std::filesystem::copy_file(good_bundle, signed_bundle);
+    REQUIRE(run_cli({
+                "bundle-signoff",
+                "--bundle", path_to_utf8(signed_bundle),
+                "--signer-kind", "human_engineer",
+                "--signer-id", "eng_a",
+                "--decision", "Rejected",
+                "--timestamp", "2026-12-25T00:00:00Z"})
+                .exit_code == 0);
+    const auto sj = read_json_file(signed_bundle);
+    REQUIRE(sj["integrity_model"] == "keyless_sha256_content_addressing");
+    REQUIRE_FALSE(sj["human_signoff"]["signoff_record_sha256"].get<std::string>().empty());
+
+    // 1. Flip Rejected -> Approved keeping old signoff_record_sha256 -> exit 18
+    auto flipped1 = sj;
+    flipped1["human_signoff"]["status"] = "Approved";
+    const auto fb1 = tmp.child("signoff_flip1.json");
+    write_text_file(fb1, flipped1.dump(2) + "\n");
+    REQUIRE(run_cli({"bundle-verify", "--bundle", path_to_utf8(fb1), "--out-dir", path_to_utf8(tmp.child("v_fb1"))})
+                .exit_code == 18);
+
+    // 2. Flip Rejected -> Approved AND empty signoff_record_sha256 -> MUST STILL fail exit 18!
+    auto flipped2 = sj;
+    flipped2["human_signoff"]["status"] = "Approved";
+    flipped2["human_signoff"]["signoff_record_sha256"] = "";
+    const auto fb2 = tmp.child("signoff_flip2.json");
+    write_text_file(fb2, flipped2.dump(2) + "\n");
+    REQUIRE(run_cli({"bundle-verify", "--bundle", path_to_utf8(fb2), "--out-dir", path_to_utf8(tmp.child("v_fb2"))})
+                .exit_code == 18);
+
+    // 3. Flip Rejected -> Approved AND erase signoff_record_sha256 key -> MUST STILL fail exit 18!
+    auto flipped3 = sj;
+    flipped3["human_signoff"]["status"] = "Approved";
+    flipped3["human_signoff"].erase("signoff_record_sha256");
+    const auto fb3 = tmp.child("signoff_flip3.json");
+    write_text_file(fb3, flipped3.dump(2) + "\n");
+    REQUIRE(run_cli({"bundle-verify", "--bundle", path_to_utf8(fb3), "--out-dir", path_to_utf8(tmp.child("v_fb3"))})
+                .exit_code == 18);
+  }
 
   auto bj = read_json_file(good_bundle);
   bj["source_verdict"] = "TAMPERED";
