@@ -113,14 +113,20 @@
 
 这项设想比首个只读适配更远。三个项目各自可以独立使用。若现有脚本更容易复核，保留简单的报告交换即可。
 
-### 跨进程文件协议与 CLI 退出码契约（Phase 3A / 3B）
+### 跨进程文件协议与全阶段 CLI 退出码契约（Phase 1–6）
+
+> **完整性威胁模型说明**：当前 `EvidenceBundle` 中的 `bundle_core_sha256`、`condition_fingerprint` 与 `signoff_record_sha256` 均为**无密钥 SHA-256 内容寻址摘要**（`integrity_model = "keyless_sha256_content_addressing"`），用于防止非恶意误改、错配 `--case`/`--report` 与跨条件复用；它不提供抗离线伪造的密码学不可抵赖签名，如需抗抵赖签署须由外部非对称签名（如 Ed25519 / Sigstore）或只读审计存储承载。
 
 | 退出码 | 语义归属 | 典型裁决 / 状态 |
 | ---: | --- | --- |
-| `0` | 核验通过 / 可比无违例 | `CleanComparable`（Genesis 审计）、`Valid`（TraceDesk 证据包） |
-| `2` | 预检失败 / 契约违规 | `PreflightError`（如 `PhysicalUnitMismatch`、`QualificationLevelInsufficient`、`QualificationCredentialMissing`、`QualificationLevelUpgradeForbidden`、`BuildIdConflict`） |
-| `12` | 证据不完整（缺证区间） | `IncompleteEvidence`（截断行、空轨迹、缺失 `StepEndMarker`、缺失 `PhysicsMetricSample` 或固定条件参数/字段缺失） |
-| `14` | 规则违例 / 超出声明容差 | `StaleWritebackViolated`（旧代次或已撤销四维键非法写回）、`PhysicsToleranceExceeded`（超出 Genesis 声明精确十进制容差） |
-| `16` | 控制变量隔离破坏（暂停单因归因） | `MultipleDeclaredVariablesChanged`（多参数同时变化）、`FixedConditionViolated`（`pinned_parameters` 变动、`RunHeader` 初态/驱动/求解设置分歧或偏离 `expected_varied_parameter`） |
-| `17` | 关键条件变更导致旧证据失效 | `StaleInvalidatedForNewCondition`（6 项 `ConditionSnapshot` 任一变更触发自动失效，禁止沿用旧签署） |
-| `18` | 证据包完整性或签署绑定遭篡改 | `TamperedEvidence`（`bundle_core_sha256`、`condition_fingerprint`、五元组/定位器、文件 SHA-256 或报告语义交叉校验不通过；无论已签署或未签署均拦截，并禁止对篡改/失效包执行 `Approved` 或 `Rejected` 签署） |
+| `0` | 核验通过 / 可比无违例 | `ComparableMatch`（订单簿）、`CleanComparable`（Genesis / 时序审计）、`Valid`（TraceDesk 证据包） |
+| `2` | 预检失败 / 契约违规 / 格式错误 | `PreflightError`（如参数错误、中部 JSON 损坏、跨案 `CaseIdMismatch`/`CaseSha256Conflict`/`InputSha256Conflict`、`PhysicalUnitMismatch`、`QualificationLevelInsufficient`、`QualificationCredentialMissing`、`QualificationLevelUpgradeForbidden`、`SyntheticCheckpointSliceForbidden`、`BuildIdConflict`、`HumanSignoffRequired`） |
+| `10` | 可比行为差异 / 固定条件轨迹偏离 | `ComparableDivergence`（订单簿可比输出分歧）、`chunk-diff` 检出差异、`TrajectoryDiverged`（Genesis 零声明变量变动下多步物理轨迹可观测偏离） |
+| `11` | 外部输入失配（暂停跨版本归因） | `SuspendedInputMismatch`（订单簿输入重排或 `timing-audit` 外部命令序列/初态不一致，同时保留单侧不变量与时序/能量违例） |
+| `12` | 证据不完整（缺证区间） | `InsufficientEvidence` / `IncompleteEvidence`（截断尾、空轨迹、缺 `CommandEndMarker`/`StepEndMarker`/`CycleEndMarker`、`emitted_event_count` 失配、缺 `PhysicsMetricSample`/执行器生效步号/`EnergyBalanceSample`、无索引 MCAP） |
+| `13` | 输入失配且证据不完整 | `InputMismatchAndInsufficientEvidence`（订单簿前缀输入不同且存在未知区间） |
+| `14` | 独立规则违例 / 超出声明容差 | `SingleBuildViolatedInvariant` / `BothBuildsViolatedInvariant`（订单簿守恒/FIFO/比例规则违例）、`StaleWritebackViolated` / `PhysicsToleranceExceeded`（Genesis 双侧对称容差与四维因果违例）、`TimingViolated` / `EnergyBalanceViolated` / `TimingAndEnergyViolated`（控制时序与功/能残差独立违例） |
+| `15` | 同一构建重复运行不稳定 | `SuspendedNonDeterministic`（同条件重复运行结果不一致，暂停跨版本归因） |
+| `16` | 控制变量隔离破坏（暂停单因归因） | `MultipleDeclaredVariablesChanged`（多参数同时变化）、`FixedConditionViolated`（`pinned_parameters` 变动、`RunHeader` 初态/驱动/求解设置分歧、偏离 `expected_varied_parameter`，或 `timing-audit` 双侧能量预算/目标/窗口不一致） |
+| `17` | 关键条件变更导致旧证据失效 | `StaleInvalidatedForNewCondition`（6 项 `ConditionSnapshot` 任一变更触发自动失效；`bundle-verify`、`bundle-signoff` 与 `tracedesk-export` 均返回 `17`，并禁止导出生效的 `decisions/` 与 `Genesis/runs.json`） |
+| `18` | 证据包完整性或签署绑定受损 | `TamperedEvidence`（`bundle_core_sha256`、`condition_fingerprint`、`signoff_record_sha256`、五元组/必需定位器、磁盘文件 SHA-256 或跨文件 `case_sha256`/`input_sha256` 核验失败；`bundle-verify`、`bundle-advise`、`bundle-signoff` 与 `tracedesk-export` 均返回 `18` 并拒写） |

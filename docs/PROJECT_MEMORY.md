@@ -153,6 +153,12 @@
 
 **给自研设停点。** [选型调研](research.md)记录了撮合对照、轨迹比较与案例缩减的开源方案，[工程笔记](engineering-notes.md)说明哪些假设已经做过实验。先用独立进程和版本化文件交换证据。没有性能分析数据时，保留单写者串行路径。只有真实的一对一线程通道才考虑 SPSCQueue。用相同预算比较现成缩减方法与业务约束缩减，记录原故障复现率、重跑次数、剩余步骤和耗时。把 FIFO 错误缩成拒单算失败。收益不稳定就沿用现成方案。
 
+**2026-12-25 独立全景审计加固（`v0.6.1` 准备）**：独立对抗审计实证暴露了 26 项跨文件绑定、反掩盖边界与溢出缺陷，已建立以下长期守卫并固化回归（`[v061]`）：
+- **UTF-8 路径必须下沉到核心层**：Windows 非 UTF-8 代码页（CP936/GBK）下，`std::filesystem::path(std::string)` 与 `.filename().string()` 会把 ANSI 字节带入 JSON 引发 `nlohmann::json::dump()` 崩溃；全仓统一使用 `replaydelta::core::PathFromUtf8` / `PathToUtf8` / `PathFilenameUtf8`（基于 C++20 `std::u8string`），`main()` 顶层加异常兜底。
+- **跨文件身份强绑定与无密钥摘要边界**：`compare`/`VerdictEngine` 强制核对执行流与清单的 `case_id`/`input_sha256`；`EvidenceBundle` 强制核对 `report.json` 内 `case_sha256`、`input_sha256` 与必需 `case`/`report_json` 定位器；文档明确无密钥 SHA-256 仅提供内容寻址完整性而非抗抵赖数字签名。
+- **零掩盖与双侧对称**：`timing-audit` 禁止将双侧缺能量判 `PASS`、单侧缺能量必须继续核算另一侧并冻结双侧预算/目标/窗口；`genesis-audit` 双侧对称检出超容差并拒收同步骤重复指标覆盖，固定参数无变化下的轨迹偏离显式报 `TrajectoryDiverged`（退出码 `10`）；TraceDesk 客户端观测 `id` 强制跨侧全局 48 字符确定性消歧防碰撞。
+- **原生断点凭据与无溢出算术**：实证 `Genesis/native/world` 尚无原生断点元数据，`genesis-import` 默认拒收 `--level LevelC`，合成切片须显式 `--allow-synthetic-checkpoint-slice` 并禁止打包为正式 `LevelC` 证据包；订单簿会计/Pro-Rata/快照恢复与 SQLite `seq` 全部采用防溢出边界校验。
+
 <a id="move"></a>
 
 ## 换机时核对三样东西
