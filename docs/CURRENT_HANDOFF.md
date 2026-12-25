@@ -1,11 +1,10 @@
-# ReplayDelta 当前交接｜`v0.6.1` 深度审计 26 项全量加固已通过两轮独立复核，待负责人验收（本地分支 `agy/v0.6.1-audit-hardening`）
+# ReplayDelta 当前交接｜`v0.6.1` 深度审计 26 项全量加固已合入主线并正式发布三平台 Release
 
 2026-12-25 · [接手约定](../AGENTS.md) · [愿景](PROJECT_VISION.md) · [设计契约](design.md) · [长期记忆](PROJECT_MEMORY.md) · [更新日志](../CHANGELOG.md) · [MIT 许可](../LICENSE) · [换机](PROJECT_MEMORY.md#move)
 
-**当前主线与任务分支边界**：
-- **已发布主线基线（未改动）**：`origin/main` 与本地 `main` 停在 [`63a496b`](https://github.com/bliss-fox/ReplayDelta/commit/63a496b55f7ba41d9b58e5dd9e893e04a5919d0b)；已发布 [`v0.6.0`](https://github.com/bliss-fox/ReplayDelta/releases/tag/v0.6.0)（tag 对象 `f4361e22` @ [`5f6d842`](https://github.com/bliss-fox/ReplayDelta/commit/5f6d8429ab771678be816add065d1467c08362f5)，Release Run [`51610174777`](https://github.com/bliss-fox/ReplayDelta/actions/runs/51610174777) 5/5 全绿）与历史 [`v0.5.0`](https://github.com/bliss-fox/ReplayDelta/releases/tag/v0.5.0)（@ `b22aa66`）保持不变。
-- **本轮本地加固分支**：从 `main`（`63a496b`）切出本地短期分支 `agy/v0.6.1-audit-hardening`，按负责人批准的修复方案完成 `v0.6.0` 只读深度审计全部 **26 项缺陷（`P0-1..P0-9`、`P1-1..P1-11`、`P2-1..P2-6`）** 的修复、回归测试、CI 供应链锁定与文档同步。全程零新增第三方依赖（仍为 43 份 SHA-256 锁定文件）、零修改外部仓库（`Genesis` / `TraceDesk`），`HEAD:experiments` 严格保持 `b8bb0c7bd52ce7178407a791972c55c4c3d77548` 零改动。
-- **尚未获权 / 未执行项**：`agy/v0.6.1-audit-hardening` 尚未推送至远端、未运行远端三平台 GitHub Actions CI、未合入 `main`、未升版 `0.6.1` 或打 `v0.6.1` 标签发布 Release；历史本地分支 `agy/phase6-genesis-tracedesk-interop` 与构建目录 `build/phase6/` 仍按约定保留待另行授权。
+**主线与已发布里程碑**：
+- **`v0.6.1`（当前最新正式发行版）**：附注标签 `v0.6.1`（tag 对象 `1ffd55d09263d67a9ca0b0054bcc61d1f6f61f6c`）指向主线提交 [`b41a049`](https://github.com/bliss-fox/ReplayDelta/commit/b41a049be5ca7e7fd5c71f5b5d149b0749d2413b)，三平台自动打包发布工作流 Run [`51719110664`](https://github.com/bliss-fox/ReplayDelta/actions/runs/51719110664) **5/5 全绿**，[ReplayDelta v0.6.1](https://github.com/bliss-fox/ReplayDelta/releases/tag/v0.6.1) 已正式对外发布（Windows x64 / Linux x64 / macOS ARM64 全部实跑 18/18 CTest + E2E 后打包，4 项资产与 `SHA256SUMS.txt` 校验和逐一核验一致）。合入提交 [`eadf7cc`](https://github.com/bliss-fox/ReplayDelta/commit/eadf7cc036c7ea3bad60e77fedbb805a1c9053eb) 的主线三平台 CI Run [`51717373016`](https://github.com/bliss-fox/ReplayDelta/actions/runs/51717373016) 取得 **7/7 全绿**（含 Linux GCC 15、Linux Clang 21、Linux Clang `ASan+UBSan` Debug、Windows Ninja/VS2022、macOS ARM64 `macos-15` 与 Hygiene 守卫）。
+- **历史里程碑与只读基线**：历史 [`v0.6.0`](https://github.com/bliss-fox/ReplayDelta/releases/tag/v0.6.0)（tag `f4361e22` @ `5f6d842`，Release Run `51610174777` 5/5 全绿）与 [`v0.5.0`](https://github.com/bliss-fox/ReplayDelta/releases/tag/v0.5.0)（@ `b22aa66`，Release Run `51576485651` 5/5 全绿）保持不变；全程零新增第三方依赖（仍为 43 份 SHA-256 锁定文件）、零修改外部仓库（`Genesis` / `TraceDesk`），`HEAD:experiments` 严格保持 `b8bb0c7bd52ce7178407a791972c55c4c3d77548` 零改动；已合入本地分支 `agy/phase6-genesis-tracedesk-interop` / `agy/v0.6.1-audit-hardening` 与临时构建目录 `build/phase6/` / `build/v061/` 已按负责人授权核查无独有提交与原件后清理。
 
 **本轮 `v0.6.1` 深度审计加固要点（`P0` + `P1` + `P2` 全量落地）**：
 - **核心与 UTF-8 路径/证据链绑定（`P0-1`、`P0-2`、`P0-3`、`P1-6`、`P1-7`、`P2-2`、`P2-3`）**：将 C++20 `std::u8string` 的 `PathFromUtf8`/`PathToUtf8`/`PathFilenameUtf8` 与 `DetectCompilerVersion` 提升至 `replaydelta_core` 并消除跨层窄字符串路径构造，`main()` 增加顶层异常兜底返回 `2`；`compare` 与 `VerdictEngine::Evaluate` 双向强制校验 `case_id`/`input_sha256` 匹配 `CaseManifest`（防跨案嫁接，库调用层 fail-closed `UNK-ID-001`）；`execution_stream` 拒收重复 `RunHeader` / 重复 `CommandEndMarker` / `EndOfRun` 后置记录；`TraceAligner` 强制校验 `marker.emitted_event_count == actual_ev_count` 与零输出标志一致；`chunk_digest` 对齐 `TraceAligner` 的 `detail` 排除语义、纳入全部 chunk 内 `StateSample` 与完整性标志并改用稀疏真实 `observed_positions` 遍历（含 `UINT64_MAX` 安全不卡死）。
@@ -13,7 +12,7 @@
 - **Genesis 时序/世界导入与控制时序（`P0-4`、`P0-5`、`P0-6`、`P0-7`、`P1-1`、`P1-2`、`P1-5`、`P1-6`、`P2-3`、`P2-4`）**：`ControlTimingAuditor` 彻底堵死 3 处功/能残差绕过（双侧缺失报 `IncompleteEvidence` 与 `NOT_OBSERVED`，单侧缺失仍核算有数据侧，能量预算/目标/窗口不一致报 `16`），补齐 `LevelB`/`LevelC` 凭据与正步长/扫描周期检查、严格非负整数解析、文件中间坏行拒收与全局无冲突 `<= 48` 字符 TraceDesk ID 分配；`GenesisTraceAuditor` 在零变量回归（`expected_varied_parameter` 为空）中对 Baseline/Candidate 对称强制 `PhysicsToleranceExceeded`（单变量设计改进案例仍忠实记录 `baseline_within_tolerance`）、拒收同步重复指标覆盖与跨样本容差松弛、新增固定参数多步偏离终判 `TrajectoryDiverged`（退出码 `10`）；`GenesisWorldImporter` 默认拒绝在 `t=0` `world_release.json` 上签发正式 `LevelC`（仅显式 `--allow-synthetic-checkpoint-slice` 允许演示并写 `"synthetic_checkpoint_slice": true` 禁打正式包）、补齐 3D 快照字段（`com_z_m`/`velocity_z_m_s`/`rotation_x`/`rotation_y`/`omega_body_*`）、将 `JsonNumberToFixedDecimal` 与 `declared_parameters` 统一升级为有界任意标度 `DecimalNormalize`（支持 `1e20` 与真实 Chrono 3D 极小指数 `-1.977e-41`，上限 `exp_mag <= 350`、BigDecimal `<= 1024` 位）。
 - **TraceDesk 证据包、导出器、CLI 与供应链（`P0-2`、`P0-3`、`P1-3`、`P1-4`、`P1-9`、`P1-10`、`P2-1`、`P2-6`）**：`EvidenceBundleManager` 强制跨文件 `case_sha256`/`input_sha256` 一致、强制 `case`/`report_json` 定位器、拒绝将合成切片打包为正式 `LevelC`、支持同二进制双引擎复合构建 ID、显式标注 `integrity_model = "keyless_sha256_content_addressing"` 与 `signoff_record_sha256`、`bundle-signoff` 透传契约退出码 `18`/`17`；`TraceDeskExporter` 校验非空与 `runs[].id` 去重、失效/非时序导出不残留 `"closed": true` 的 `Genesis/runs.json` 并登记 `RERUN.md`；CLI 修复 8 处忽略错误码的写盘/恢复调用、`run --engine` 拦截 `liquibook_v2` + `pro_rata` 不兼容、`reduce` 核验 `input_sha256`/`read_order`/`fault_profile`、`chunk-diff` 读错退出 `12`、`genesis-pipeline` 禁止对非 `CleanComparable` 案例签 `Approved`（除非显式 `--allow-nonclean-signoff`）；移除重复 `replaydelta.all` CTest 并新增 `replaydelta.v061` 套件（保持 18 组不重复套件）；`ci.yml` 与 `release.yml` 全部 14 处 Actions 引用固定至已核实 40 位 Commit SHA 并新增 Phase 6 `genesis-pipeline` + `timing-audit` 烟雾；补全 `docs/design.md` 全阶段退出码表与威胁模型声明。
 
-**当前能做的事**　在 `agy/v0.6.1-audit-hardening` 上离线编译运行 **18 组不重复 `ctest` 套件（58 个用例 / 1388 条断言）** 与全套 Phase 1–6 命令（包含新增 `replaydelta.v061` 审计加固回归套件）：
+**当前能做的事**　可直接下载 [v0.6.1 Release](https://github.com/bliss-fox/ReplayDelta/releases/tag/v0.6.1) 预编译三平台包（Windows x64 / Linux x64 / macOS ARM64），或在 `main` 上离线编译运行 **18 组不重复 `ctest` 套件（58 个用例 / 1388 条断言）** 与全套 Phase 1–6 命令（包含新增 `replaydelta.v061` 审计加固回归套件）：
 - Phase 1：`run` / `verify-repeat` / `compare` / `pipeline`（对照 `1`/`2A`/`2B-i`/`2B-ii`/`3`/`3B` 与 `CE-01..CE-07`）；
 - Phase 2A：`recovery-demo`（静态 SQLite `3.50.4` WAL + `synchronous=FULL`、子进程 `_Exit(41)`/`_Exit(42)`、100 笔同价买单 + 卖 37 + 盘口推进后二次重试零增量 + `PayloadConflict` + 不中断对照 + 双路径性能分离）；
 - Phase 2B：`chunk-diff`（完整命令边界块摘要定位先分歧后汇合首差）与 `reduce`（单源偏序 DAG 依赖保持缩减 vs 同预算公平谓词 `ddmin` 对照）；
@@ -37,7 +36,7 @@
 
 | 项目 | 当前状态与入口 | 说明 |
 | --- | --- | --- |
-| 主线、分支与已发标签 | 本地分支 `agy/v0.6.1-audit-hardening`（基于 `main` `63a496b55f7ba41d9b58e5dd9e893e04a5919d0b`）；已发 [`v0.6.0`](https://github.com/bliss-fox/ReplayDelta/releases/tag/v0.6.0) @ `5f6d842` 与 [`v0.5.0`](https://github.com/bliss-fox/ReplayDelta/releases/tag/v0.5.0) @ `b22aa66` 未改动 | `agy/v0.6.1-audit-hardening` 尚未推送或合入 `main`；历史分支 `agy/phase6-genesis-tracedesk-interop` 与 `build/phase6/` 待另行授权后清理。 |
+| 主线与已发标签 | 标签 [`v0.6.1`](https://github.com/bliss-fox/ReplayDelta/releases/tag/v0.6.1)（tag 对象 `1ffd55d0`）@ [`b41a049`](https://github.com/bliss-fox/ReplayDelta/commit/b41a049be5ca7e7fd5c71f5b5d149b0749d2413b)（Release Run [`51719110664`](https://github.com/bliss-fox/ReplayDelta/actions/runs/51719110664) 5/5 全绿）；本交接回执紧随其后落于 `main`（不移动 `v0.6.1` 标签） | 历史 [`v0.6.0`](https://github.com/bliss-fox/ReplayDelta/releases/tag/v0.6.0) @ `5f6d842` 与 [`v0.5.0`](https://github.com/bliss-fox/ReplayDelta/releases/tag/v0.5.0) @ `b22aa66` 保留；旧分支 `agy/phase6-genesis-tracedesk-interop` / `agy/v0.6.1-audit-hardening` 与 `build/phase6/` / `build/v061/` 已按授权清理。 |
 | 只读实验树 | `HEAD:experiments` = `b8bb0c7bd52ce7178407a791972c55c4c3d77548` | `experiments/` 零改动；[依赖清单](../experiments/dependencies.json) 与四组探针原件零改动，由 `ci.yml` 与 `release.yml` 双重守卫。 |
 | 依赖锁定 | [lock.json](../third_party/lock.json) · [prepare_deps.py](../scripts/prepare_deps.py) | 锁定 43 份文件并校验 SHA-256（全程零新增第三方依赖，零重型中间件）。 |
 | 构建、CI 与发布入口 | [build.ps1](../scripts/build.ps1) · [build.sh](../scripts/build.sh) · [CMakeLists.txt](../CMakeLists.txt) · [CMakePresets.json](../CMakePresets.json) · [ci.yml](../.github/workflows/ci.yml) · [release.yml](../.github/workflows/release.yml) | 已在 Windows x64（MSVC VS2022/VS2026）、Linux x64（GCC 15 / Clang 21 / Clang `ASan+UBSan` Debug）与 macOS ARM64（`macos-15` AppleClang）全部实跑 18/18 CTest + E2E 通过。 |
@@ -57,9 +56,28 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Config Release 
 
 ## 复核分离｜自验、独立复核与负责人决定
 
-### 1. 开发与测试自验（2026-12-25 `agy/v0.6.1-audit-hardening` + 历史 `v0.6.0` 基线）
+### 1. 开发与测试自验（2026-12-25 `v0.6.1` 三平台 CI & Release + 历史基线）
 
-- **`v0.6.1` 深度审计加固本地双生成器隔离自验（2026-12-25 @ `agy/v0.6.1-audit-hardening` / `2114413`，尚未运行云端 CI）**：
+- **`v0.6.1` 三平台 CI、ASan+UBSan 与 GitHub Release 实跑回执（2026-12-25 @ `eadf7cc` / `b41a049` / `v0.6.1`）**：
+  - **主线三平台 CI（Run [`51717373016`](https://github.com/bliss-fox/ReplayDelta/actions/runs/51717373016) @ `eadf7cc`，7/7 全绿）**：
+    - `Hygiene & Experiments Immutability`：`PASS`（`4s`，全树 `git diff --check` + `HEAD:experiments` 守卫）；
+    - `Ubuntu x64 (gcc)`（GCC 15，`-Wall -Wextra -Werror`）：`PASS`（`2m25s`，18/18 CTest + Phase 6 E2E 烟雾）；
+    - `Ubuntu x64 (clang)`（Clang 21，`-Wall -Wextra -Werror`）：`PASS`（`2m11s`，18/18 CTest + Phase 6 E2E 烟雾）；
+    - `Ubuntu x64 (clang ASan+UBSan Debug)`：`PASS`（`2m21s`，18/18 CTest + E2E 零内存错误、零 UB、零泄漏）；
+    - `macOS AppleClang (macos-15 / Ninja Release)`：`PASS`（`1m37s`，18/18 CTest + Phase 6 E2E 烟雾）；
+    - `Windows x64 MSVC (VS2022 / windows-2022)`：`PASS`（`5m54s`，`/W4 /WX` 零警告，18/18 CTest + E2E）；
+    - `Windows x64 MSVC (Ninja / windows-latest)`：`PASS`（`3m9s`，首轮因 `raw.githubusercontent.com` 瞬态 `HTTP 503: Backend.max_conn reached` 失败，重跑失败作业一次通过，18/18 CTest + E2E）。
+  - **`v0.6.1` 三平台 GitHub Release 实跑（Run [`51719110664`](https://github.com/bliss-fox/ReplayDelta/actions/runs/51719110664) @ `v0.6.1` / `b41a049`，5/5 全绿）**：
+    - `Verify Tag, Version & Hygiene`：`PASS`（`5s`）；
+    - `Build & Package (linux-x64)`：`PASS`（`2m15s`，18/18 CTest + E2E）；
+    - `Build & Package (macos-arm64 @ macos-15)`：`PASS`（`1m39s`，18/18 CTest + E2E）；
+    - `Build & Package (windows-x64)`：`PASS`（`3m56s`，18/18 CTest + E2E）；
+    - `Generate Checksums & Publish GitHub Release`：`PASS`（`13s`），正式发布 [ReplayDelta v0.6.1](https://github.com/bliss-fox/ReplayDelta/releases/tag/v0.6.1)（`isDraft=false`、`isPrerelease=false`、`publishedAt=2026-12-25T03:48:33Z`）：
+      - `replaydelta-v0.6.1-linux-x64.tar.gz`（`2,367,715 B`）：`18f54e641612c728c6a1323805ef01e854f7d4fc892ce1da1a250b4e80b31727`
+      - `replaydelta-v0.6.1-macos-arm64.tar.gz`（`1,598,634 B`）：`58fba52552b5a1bd494bdd7a64bf28d399a516813a567d390192686016b03936`
+      - `replaydelta-v0.6.1-windows-x64.zip`（`1,517,083 B`）：`44dccd4557ee731abce16a36ee34d88fd0531722db0aef04da242010058f0c53`
+      - `SHA256SUMS.txt`（`307 B`）：`64bbd1c46252c5132879aab8145a9fe331c70c54334dbe9e84b66a2ee0f960e9`
+- **`v0.6.1` 本地双生成器隔离自验与真实 `TraceDesk` 客户端解码验证（2026-12-25 @ `2114413` / `b41a049`）**：
   - **依赖离线核验**：`python scripts/prepare_deps.py --local third_party/deps --out-dir build/v061/deps` 校验 43/43 份 SHA-256 锁定依赖通过。
   - **Ninja Release（`build/v061/ninja-release`，MSVC 19.44 `/W4 /WX` 零自研警告）**：**18/18 CTest 套件全绿**（`1.34s` 并行，`replaydelta_tests.exe --reporter compact` 实跑 **58 个用例 / 1388 条断言全部通过**，含新增 `[v061]` 套件）。
   - **VS2022 Release（`build/v061/vs2022-release`，MSBuild 17.14 / MSVC 19.44 `/W4 /WX` 零自研警告）**：**18/18 CTest 套件全绿**（`1.42s` 并行，`replaydelta_tests.exe --reporter compact` **58 个用例 / 1388 条断言全部通过**）。
@@ -142,7 +160,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Config Release 
   - **独立只读复核（`tokless-reviewer`，两轮对抗复核）**：
     - **首轮（@ `10f9573`，结论 `BLOCKED`）**：独立静态审计与 22 项实跑对抗探针揪出 3 项阻塞缺陷（`B1` `phase6_commands.cpp` 缺失 `#include <sstream>`、`B2` 删除 `report.json` 的 `case_sha256` 可绕过 `EvidenceBundleManager` 跨文件绑定、`B3` 清空/删除 `signoff_record_sha256` 可跳过签署篡改校验）及 `N1`（`PathFromUtf8` 空 `string_view` UBSan 防护）、`N2`（残留报错路径 `.string()`）、`N4a`（快照 `biz_seq`/`at_seq` 非负整数检查）；
     - **第二轮（@ [`2114413`](https://github.com/bliss-fox/ReplayDelta/commit/2114413c593ce7bd8ff66af8bad619f1e3e11463)，结论 `PASS_WITH_NON_BLOCKING_NOTES`，0 阻塞缺陷）**：全部 3 项阻塞（`B1`–`B3`）与 3 项定向加固（`N1`/`N2`/`N4a`）及永久回归测试均已关闭验证；实跑 18/18 CTest（58 用例 / 1388 断言，Ninja + VS2022）、9/9 二轮对抗探针与真实 `TraceDesk/client/dist/core/domain.js` 互操作全部通过，且实测核验全部 4 个 GitHub Actions Commit SHA；保留 3 项非阻塞记录（`ComputeBookDigest` 仍复用完整快照序列化、Phase 2/4/6 重复 CLI 标志保持后者覆盖、`UNK-ID-001` 暂复用 `NoMessageIndex`；Linux GCC/Clang/`ASan+UBSan` 与 macOS AppleClang 实跑待获权推送后由 GitHub Actions CI 实证）。
-  - **负责人决定**：尚未验收；尚未授权推送远端、快进合入 `main`、升版 `0.6.1` / 发布 `v0.6.1` Release 或删除旧分支 `agy/phase6-genesis-tracedesk-interop` 与 `build/phase6/`。
+  - **负责人决定**：**负责人已正式验收 `agy/v0.6.1-audit-hardening`（`eadf7cc`），并一次性授权快进合入 `main`、推送 `origin/main` 实跑三平台 CI、CI 全绿后升版 `0.6.1` / 归档 `CHANGELOG.md` / 打 `v0.6.1` 标签发布三平台 GitHub Release，以及清理本地旧分支与构建目录**；上述全部步骤、CI Run `51717373016`（7/7 全绿）与 Release Run `51719110664`（5/5 全绿）均已完成并读回核实。
 
 ## 四组只读对照探针（2026-12-18 基线，未修改）
 
@@ -163,11 +181,11 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Config Release 
 
 ## 下一项可操作结果与停点
 
-1. **当前停点**：`agy/v0.6.1-audit-hardening` 已完成全部 26 项审计加固本地实现、双生成器（Ninja + VS2022）18/18 CTest（58 用例 / 1388 断言）、真实 `TraceDesk` 客户端探针自验，并经 `tokless-reviewer` 两轮对抗复核通过（二轮 @ `2114413` 结论 `PASS_WITH_NON_BLOCKING_NOTES`，0 阻塞），停在负责人验收前（不推送、不合入 `main`、不升版发布）。
-2. **下一步可授权范围（均需负责人明确授权）**：
-   - 验收 `agy/v0.6.1-audit-hardening` 后，授权推送任务分支 / 快进合入 `main` 触发三平台 GitHub Actions CI（含 Linux GCC/Clang/`ASan+UBSan` Debug、Windows Ninja/VS2022、macOS ARM64）；
-   - 如需对外发布安全与防掩盖加固版，另行授权升版 `CMakeLists.txt` 至 `0.6.1`、归档 `CHANGELOG.md` `## [v0.6.1]` 并打 `v0.6.1` 标签触发三平台 Release；
-   - 如确认不再保留历史临时物，另行授权清理本地旧分支 `agy/phase6-genesis-tracedesk-interop` 与构建目录 `build/phase6/`（及验收后清理 `build/v061/`）。
+1. **当前停点**：`v0.6.1`（覆盖 `v0.6.0` 深度只读审计全部 26 项 `P0`/`P1`/`P2` 加固 + 两轮独立复核闭环）已完成三平台 CI（Run [`51717373016`](https://github.com/bliss-fox/ReplayDelta/actions/runs/51717373016) 7/7 全绿）、三平台 GitHub Release（Run [`51719110664`](https://github.com/bliss-fox/ReplayDelta/actions/runs/51719110664) 5/5 全绿）、本页交接回执更新与已授权本地分支/构建目录清理，停在下一阶段授权之前。
+2. **下一步可选范围（均需负责人另行授权，默认不自动启动开发）**：
+   - 外部 `TraceDesk` / `Genesis` 跨仓自动化端到端联调（含各自仓库侧契约对齐）；
+   - 千级长轨迹依赖保持缩减基准测试或更严苛持久化断电模拟；
+   - 将 `v0.6.1` 复核记录中的 3 项非阻塞小优化（`ComputeBookDigest` 增量哈希、Phase 2/4/6 重复 CLI 标志拒收、`UNK-ID-001` 独立 `UnknownReason` 枚举值）纳入下一次维护迭代。
 
 <a id="update"></a>
 
