@@ -1,6 +1,7 @@
 #include "replaydelta/core/model/json_codecs.hpp"
 
 #include "replaydelta/core/util/sha256.hpp"
+#include "replaydelta/core/util/utf8_path.hpp"
 
 #include <fstream>
 #include <limits>
@@ -339,7 +340,7 @@ bool parse_case_manifest_json(const nlohmann::json& j,
     return false;
   }
 
-  out.resolved_input_path = (base_dir / std::filesystem::path(out.input_archive_path)).lexically_normal();
+  out.resolved_input_path = (base_dir / PathFromUtf8(out.input_archive_path)).lexically_normal();
   return true;
 }
 
@@ -348,13 +349,13 @@ bool load_case_manifest(const std::filesystem::path& case_json_path,
                         std::string& error) {
   std::ifstream ifs(case_json_path, std::ios::binary);
   if (!ifs.is_open()) {
-    error = "Failed to open case manifest file: " + case_json_path.string();
+    error = "Failed to open case manifest file: " + PathToUtf8(case_json_path);
     return false;
   }
   std::ostringstream oss;
   oss << ifs.rdbuf();
   if (ifs.bad()) {
-    error = "Failed to read case manifest file: " + case_json_path.string();
+    error = "Failed to read case manifest file: " + PathToUtf8(case_json_path);
     return false;
   }
   const std::string raw = oss.str();
@@ -645,6 +646,11 @@ bool from_json(const nlohmann::json& j, StateSample& out, std::string& error) {
       error = "Non-integer value in reported_active_qty_by_order for key: " + k;
       return false;
     }
+    if (val.is_number_unsigned() &&
+        val.get<uint64_t>() > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+      error = "Out-of-range integer value in reported_active_qty_by_order for key: " + k;
+      return false;
+    }
     out.reported_active_qty_by_order[k] = val.get<int64_t>();
   }
 
@@ -657,6 +663,11 @@ bool from_json(const nlohmann::json& j, StateSample& out, std::string& error) {
   for (const auto& [k, val] : raw_it->items()) {
     if (!val.is_number_integer() || val.is_boolean()) {
       error = "Non-integer value in raw_open_qty_by_order for key: " + k;
+      return false;
+    }
+    if (val.is_number_unsigned() &&
+        val.get<uint64_t>() > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+      error = "Out-of-range integer value in raw_open_qty_by_order for key: " + k;
       return false;
     }
     out.raw_open_qty_by_order[k] = val.get<int64_t>();

@@ -21,7 +21,9 @@ struct GenesisWorldImportOptions {
   std::string expected_varied_parameter;
   // Opt-in Phase 6A multi-step Chrono snapshot ingestion (preserves Phase 4A default behavior).
   bool include_snapshots{false};
-  // Required together with include_snapshots when requested_level == LevelC_CheckpointResume.
+  // Required together with include_snapshots and allow_synthetic_checkpoint_slice when
+  // requested_level == LevelC_CheckpointResume on a t=0 world_release JSON.
+  bool allow_synthetic_checkpoint_slice{false};
   std::string checkpoint_ref;
   std::optional<uint64_t> checkpoint_time_us;
 };
@@ -35,6 +37,7 @@ struct GenesisWorldImportResult {
   std::string baseline_status;
   std::string candidate_status;
   QualificationLevel effective_qualification_level{QualificationLevel::LevelA_ReadOnlyTraceAudit};
+  bool synthetic_checkpoint_slice{false};
   size_t baseline_snapshots_imported{0};
   size_t candidate_snapshots_imported{0};
 };

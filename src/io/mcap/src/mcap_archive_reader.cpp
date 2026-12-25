@@ -1,5 +1,7 @@
 #include "replaydelta/io/mcap/mcap_archive_reader.hpp"
 
+#include "replaydelta/core/util/utf8_path.hpp"
+
 #ifndef MCAP_PUBLIC
 #define MCAP_PUBLIC
 #endif
@@ -487,8 +489,8 @@ ArchiveReadResult McapArchiveReader::ReadCommands(const CaseManifest& manifest,
   const std::filesystem::path archive_path =
       !manifest.resolved_input_path.empty()
           ? manifest.resolved_input_path
-          : std::filesystem::path(manifest.input_archive_path);
-  const std::string archive_filename = archive_path.filename().string();
+          : replaydelta::core::PathFromUtf8(manifest.input_archive_path);
+  const std::string archive_filename = replaydelta::core::PathFilenameUtf8(archive_path);
 
   std::vector<RawMessageItem> file_order_items;
   std::string container_err;

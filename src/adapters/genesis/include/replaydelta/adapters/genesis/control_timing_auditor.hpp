@@ -43,6 +43,8 @@ struct TimingRunHeader {
   uint64_t scan_period_steps{16};
   uint64_t expected_delay_steps{1};
   std::string initial_state_id;
+  std::string checkpoint_ref;
+  std::optional<uint64_t> checkpoint_step;
   std::string terminal_state;         // e.g. "idle"
   std::vector<std::string> external_commands;
 };
@@ -182,8 +184,10 @@ struct TimingAuditReport {
   bool inputs_comparable{true};
   bool baseline_timing_all_ok{true};
   bool candidate_timing_all_ok{true};
-  bool baseline_energy_ok{true};
-  bool candidate_energy_ok{true};
+  bool baseline_energy_observed{false};
+  bool candidate_energy_observed{false};
+  bool baseline_energy_ok{false};
+  bool candidate_energy_ok{false};
 
   std::vector<TimingCommandComparison> command_comparisons;
   std::vector<EnergyBalanceEvaluation> energy_evaluations;

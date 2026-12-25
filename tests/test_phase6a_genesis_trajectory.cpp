@@ -132,7 +132,23 @@ TEST_CASE("Phase 6A: LevelC checkpoint-resume equivalence, drift localization, b
   TempDir tmp("rd_p6a_levelc_");
   const auto world_json = case_path("phase4_interop/genesis_plate_pivot_isolated/genesis_world_run.json");
 
-  // 1. Clean LevelC checkpoint-resume on rev 1 vs rev 1 at t_cp=5000 us (81 full vs 61 resumed) -> exit 0!
+  // 0. Requesting formal LevelC on t=0 world_release WITHOUT --allow-synthetic-checkpoint-slice MUST be rejected (exit 2)!
+  const CliRunResult formal_reject = run_cli({
+      "genesis-import",
+      "--world", path_to_utf8(world_json),
+      "--baseline-rev", "1",
+      "--candidate-rev", "1",
+      "--pinned", "pivot_x_mm,mass_kg,density_kg_m3,thickness_mm,step_us,steps",
+      "--level", "LevelC",
+      "--include-snapshots",
+      "--checkpoint-ref", "cp-plate-rev1-t5000",
+      "--checkpoint-time-us", "5000",
+      "--case-id", "plate_levelc_formal_reject",
+      "--out-dir", path_to_utf8(tmp.child("formal_reject"))});
+  REQUIRE(formal_reject.exit_code == 2);
+  REQUIRE(formal_reject.stderr_text.find("QualificationLevelUnsupported") != std::string::npos);
+
+  // 1. Explicit synthetic checkpoint slice demo on rev 1 vs rev 1 at t_cp=5000 us (81 full vs 61 resumed) -> exit 0!
   const auto clean_imp = tmp.child("clean_imp");
   const auto clean_aud = tmp.child("clean_aud");
   const CliRunResult imp = run_cli({
@@ -143,6 +159,7 @@ TEST_CASE("Phase 6A: LevelC checkpoint-resume equivalence, drift localization, b
       "--pinned", "pivot_x_mm,mass_kg,density_kg_m3,thickness_mm,step_us,steps",
       "--level", "LevelC",
       "--include-snapshots",
+      "--allow-synthetic-checkpoint-slice",
       "--checkpoint-ref", "cp-plate-rev1-t5000",
       "--checkpoint-time-us", "5000",
       "--case-id", "plate_levelc_clean",
@@ -162,6 +179,18 @@ TEST_CASE("Phase 6A: LevelC checkpoint-resume equivalence, drift localization, b
   const auto cj = read_json_file(clean_aud / "genesis_report.json");
   REQUIRE(cj["verdict"] == "CleanComparable");
   REQUIRE(cj["effective_qualification_level"] == "LevelC_CheckpointResume");
+  REQUIRE(cj["synthetic_checkpoint_slice"] == true);
+
+  // 1b. Synthetic slice report MUST be blocked from packing as a formal LevelC EvidenceBundle!
+  const CliRunResult synth_pack = run_cli({
+      "bundle-pack",
+      "--case", path_to_utf8(clean_imp / "case.json"),
+      "--report", path_to_utf8(clean_aud / "genesis_report.json"),
+      "--policy-id", "policy.genesis.levelc",
+      "--level", "LevelC",
+      "--out", path_to_utf8(tmp.child("synth_bundle.json"))});
+  REQUIRE(synth_pack.exit_code == 2);
+  REQUIRE(synth_pack.stderr_text.find("SyntheticCheckpointSliceForbidden") != std::string::npos);
   REQUIRE(cj["trajectory_summary"]["has_checkpoint_boundary"] == true);
   REQUIRE(cj["trajectory_summary"]["checkpoint_time_us"] == 5000);
   REQUIRE(cj["trajectory_summary"]["checkpoint_boundary_matched"] == true);

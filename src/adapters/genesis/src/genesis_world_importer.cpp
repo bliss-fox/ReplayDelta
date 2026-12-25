@@ -2,6 +2,7 @@
 
 #include "replaydelta/adapters/genesis/exact_decimal.hpp"
 #include "replaydelta/core/util/sha256.hpp"
+#include "replaydelta/core/util/utf8_path.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -80,6 +81,7 @@ bool build_trace_jsonl_from_world_record(const nlohmann::json& rec,
                                          const std::string& checkpoint_ref,
                                          std::optional<uint64_t> slice_from_time_us,
                                          std::optional<uint64_t> header_checkpoint_time_us,
+                                         bool synthetic_checkpoint_slice,
                                          std::string& out_status,
                                          size_t& out_snapshots_emitted,
                                          std::string& out_jsonl,
@@ -180,6 +182,9 @@ bool build_trace_jsonl_from_world_record(const nlohmann::json& rec,
     }
     if (header_checkpoint_time_us.has_value()) {
       header["checkpoint_time_us"] = *header_checkpoint_time_us;
+    }
+    if (synthetic_checkpoint_slice) {
+      header["synthetic_checkpoint_slice"] = true;
     }
 
     const nlohmann::json ckey{
@@ -298,6 +303,11 @@ bool build_trace_jsonl_from_world_record(const nlohmann::json& rec,
               !emit_snap_metric("com_y_m", snap["com_m"].at(1), "m", "com_m[1]")) {
             return false;
           }
+          if (snap["com_m"].size() >= 3) {
+            if (!emit_snap_metric("com_z_m", snap["com_m"].at(2), "m", "com_m[2]")) {
+              return false;
+            }
+          }
         }
         if (snap.contains("velocity_m_s") && snap["velocity_m_s"].is_array() &&
             snap["velocity_m_s"].size() >= 2) {
@@ -305,11 +315,26 @@ bool build_trace_jsonl_from_world_record(const nlohmann::json& rec,
               !emit_snap_metric("velocity_y_m_s", snap["velocity_m_s"].at(1), "m/s", "velocity_m_s[1]")) {
             return false;
           }
+          if (snap["velocity_m_s"].size() >= 3) {
+            if (!emit_snap_metric("velocity_z_m_s", snap["velocity_m_s"].at(2), "m/s", "velocity_m_s[2]")) {
+              return false;
+            }
+          }
         }
         if (snap.contains("rotation_wxyz") && snap["rotation_wxyz"].is_array() &&
             snap["rotation_wxyz"].size() >= 4) {
           if (!emit_snap_metric("rotation_w", snap["rotation_wxyz"].at(0), "1", "rotation_wxyz[0]") ||
+              !emit_snap_metric("rotation_x", snap["rotation_wxyz"].at(1), "1", "rotation_wxyz[1]") ||
+              !emit_snap_metric("rotation_y", snap["rotation_wxyz"].at(2), "1", "rotation_wxyz[2]") ||
               !emit_snap_metric("rotation_z", snap["rotation_wxyz"].at(3), "1", "rotation_wxyz[3]")) {
+            return false;
+          }
+        }
+        if (snap.contains("omega_body_rad_s") && snap["omega_body_rad_s"].is_array() &&
+            snap["omega_body_rad_s"].size() >= 3) {
+          if (!emit_snap_metric("omega_body_x_rad_s", snap["omega_body_rad_s"].at(0), "rad/s", "omega_body_rad_s[0]") ||
+              !emit_snap_metric("omega_body_y_rad_s", snap["omega_body_rad_s"].at(1), "rad/s", "omega_body_rad_s[1]") ||
+              !emit_snap_metric("omega_body_z_rad_s", snap["omega_body_rad_s"].at(2), "rad/s", "omega_body_rad_s[2]")) {
             return false;
           }
         }
@@ -401,7 +426,7 @@ std::optional<std::string> GenesisWorldImporter::JsonNumberToFixedDecimal(
     const char* begin = exp_str.data() + e_start;
     const char* end = exp_str.data() + exp_str.size();
     const auto [ptr, ec] = std::from_chars(begin, end, exp_mag);
-    if (ec != std::errc{} || ptr != end || exp_mag > 30) {
+    if (ec != std::errc{} || ptr != end || exp_mag > 350) {
       return std::nullopt;
     }
     exp10 = exp_neg ? -static_cast<int64_t>(exp_mag) : static_cast<int64_t>(exp_mag);
@@ -440,13 +465,13 @@ std::optional<std::string> GenesisWorldImporter::JsonNumberToFixedDecimal(
 
   std::string out;
   if (shift >= 0) {
-    if (digits.size() + static_cast<size_t>(shift) > 64) {
+    if (digits.size() + static_cast<size_t>(shift) > 512) {
       return std::nullopt;
     }
     out = digits + std::string(static_cast<size_t>(shift), '0');
   } else {
     const size_t frac_len = static_cast<size_t>(-shift);
-    if (frac_len > 64) {
+    if (frac_len > 512) {
       return std::nullopt;
     }
     if (digits.size() > frac_len) {
@@ -470,7 +495,7 @@ std::optional<std::string> GenesisWorldImporter::JsonNumberToFixedDecimal(
     out.insert(out.begin(), '-');
   }
 
-  if (!ExactDecimal::Parse(out).has_value()) {
+  if (!ExactDecimal::DecimalNormalize(out).has_value()) {
     return std::nullopt;
   }
   return out;
@@ -482,14 +507,22 @@ bool GenesisWorldImporter::ImportWorldRunPair(const std::filesystem::path& basel
                                               const std::filesystem::path& out_dir,
                                               GenesisWorldImportResult& out_result,
                                               std::string& error) {
+  bool is_synthetic_slice = false;
   if (options.requested_level == QualificationLevel::LevelC_CheckpointResume) {
+    if (!options.allow_synthetic_checkpoint_slice) {
+      error = "QualificationLevelUnsupported: authentic Genesis world_release JSON runs from rest (t=0) "
+              "without native checkpoint metadata and cannot issue formal LevelC_CheckpointResume "
+              "qualification; pass --allow-synthetic-checkpoint-slice only for non-authoritative "
+              "synthetic slice demos (blocked from formal LevelC EvidenceBundle packing)";
+      return false;
+    }
     if (!options.include_snapshots || options.checkpoint_ref.empty() ||
         !options.checkpoint_time_us.has_value()) {
-      error = "QualificationLevelUnsupported: Genesis world_release JSON runs from rest (t=0) and "
-              "cannot provide LevelC_CheckpointResume credentials without explicit "
+      error = "QualificationLevelUnsupported: synthetic LevelC slice demo requires explicit "
               "--include-snapshots, --checkpoint-ref, and --checkpoint-time-us";
       return false;
     }
+    is_synthetic_slice = true;
   }
 
   std::string base_raw;
@@ -570,7 +603,7 @@ bool GenesisWorldImporter::ImportWorldRunPair(const std::filesystem::path& basel
           *b_rec, b_src_label, b_run_label,
           "baseline", options.requested_level,
           options.include_snapshots, options.checkpoint_ref,
-          std::nullopt, std::nullopt,
+          std::nullopt, std::nullopt, is_synthetic_slice,
           b_status, b_snaps_emitted, b_jsonl, error)) {
     return false;
   }
@@ -578,7 +611,7 @@ bool GenesisWorldImporter::ImportWorldRunPair(const std::filesystem::path& basel
           *c_rec, c_src_label, c_run_label,
           "candidate", options.requested_level,
           options.include_snapshots, options.checkpoint_ref,
-          cand_slice, cand_slice,
+          cand_slice, cand_slice, is_synthetic_slice,
           c_status, c_snaps_emitted, c_jsonl, error)) {
     return false;
   }
@@ -612,7 +645,7 @@ bool GenesisWorldImporter::ImportWorldRunPair(const std::filesystem::path& basel
              std::to_string(options.candidate_revision) + ")")
           : options.description;
 
-  const nlohmann::json case_j{
+  nlohmann::json case_j{
       {"schema_version", std::string(kGenesisCaseSchemaVersion)},
       {"case_id", case_id},
       {"description", description},
@@ -621,6 +654,9 @@ bool GenesisWorldImporter::ImportWorldRunPair(const std::filesystem::path& basel
       {"candidate_trace_path", "candidate_trace.jsonl"},
       {"pinned_parameters", pinned},
       {"expected_varied_parameter", options.expected_varied_parameter}};
+  if (is_synthetic_slice) {
+    case_j["synthetic_checkpoint_slice"] = true;
+  }
 
   if (!write_file_bytes(case_path, case_j.dump(2) + "\n", error)) {
     return false;
@@ -635,6 +671,7 @@ bool GenesisWorldImporter::ImportWorldRunPair(const std::filesystem::path& basel
   out_result.baseline_status = b_status;
   out_result.candidate_status = c_status;
   out_result.effective_qualification_level = options.requested_level;
+  out_result.synthetic_checkpoint_slice = is_synthetic_slice;
   out_result.baseline_snapshots_imported = b_snaps_emitted;
   out_result.candidate_snapshots_imported = c_snaps_emitted;
   return true;

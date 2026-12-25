@@ -25,6 +25,7 @@ nlohmann::json canonical_command_json(const OrderCommand& cmd) {
 }
 
 nlohmann::json canonical_event_json(const TraceEvent& ev) {
+  // Align logical equality with TraceAligner::EventsLogicallyEqual (exclude non-normative detail prose).
   return nlohmann::json{
       {"input_pos", ev.input_pos},
       {"output_ordinal", ev.output_ordinal},
@@ -33,8 +34,7 @@ nlohmann::json canonical_event_json(const TraceEvent& ev) {
       {"subject_order_id", ev.subject_order_id},
       {"counterparty_order_id", ev.counterparty_order_id},
       {"price_ticks", ev.price_ticks},
-      {"qty_lots", ev.qty_lots},
-      {"detail", ev.detail}};
+      {"qty_lots", ev.qty_lots}};
 }
 
 nlohmann::json canonical_marker_json(const CommandEndMarker& m) {
@@ -117,9 +117,9 @@ std::vector<ChunkDigest> ChunkDigester::ComputeChunkDigests(
     marker_by_pos[m.input_pos] = &m;
   }
 
-  std::unordered_map<uint64_t, const StateSample*> sample_by_pos;
+  std::unordered_map<uint64_t, std::vector<const StateSample*>> samples_by_pos;
   for (const auto& s : record.state_samples) {
-    sample_by_pos[s.after_input_pos] = &s;
+    samples_by_pos[s.after_input_pos].push_back(&s);
   }
 
   const auto& cmds = record.actual_consumed_sequence;
@@ -162,22 +162,29 @@ std::vector<ChunkDigest> ChunkDigester::ComputeChunkDigests(
 
     const uint64_t start_pos = cmds[start_idx].input_pos;
     const uint64_t end_pos = cmds[end_idx - 1].input_pos;
-    nlohmann::json sample_json = nullptr;
+    nlohmann::json samples_arr = nlohmann::json::array();
     bool has_sample = false;
-    auto s_it = sample_by_pos.find(end_pos);
-    if (s_it != sample_by_pos.end()) {
-      sample_json = to_json(*s_it->second);
-      has_sample = true;
+    for (size_t i = start_idx; i < end_idx; ++i) {
+      auto s_it = samples_by_pos.find(cmds[i].input_pos);
+      if (s_it != samples_by_pos.end()) {
+        for (const StateSample* sp : s_it->second) {
+          samples_arr.push_back(to_json(*sp));
+          has_sample = true;
+        }
+      }
     }
 
     nlohmann::json chunk_payload{
         {"chunk_index", chunk_idx},
         {"start_pos", start_pos},
         {"end_pos", end_pos},
+        {"mcap_read_ok", record.mcap_read_ok},
+        {"has_truncated_tail", record.has_truncated_tail},
+        {"has_clean_eof_summary", record.has_clean_eof_summary},
         {"commands", std::move(cmd_arr)},
         {"events", std::move(ev_arr)},
         {"end_markers", std::move(marker_arr)},
-        {"end_state_sample", std::move(sample_json)}};
+        {"state_samples", std::move(samples_arr)}};
 
     ChunkDigest d;
     d.chunk_index = chunk_idx++;
@@ -272,7 +279,22 @@ ChunkDiffLocation BlockDiffLocator::LocateFirstDivergentChunk(
   for (const auto& m : b_slice.end_markers) b_m_map[m.input_pos] = &m;
   for (const auto& m : c_slice.end_markers) c_m_map[m.input_pos] = &m;
 
-  for (uint64_t pos = loc.chunk_start_pos; pos <= loc.chunk_end_pos; ++pos) {
+  // Iterate ONLY over actual observed input_pos values (sorted & deduplicated) to prevent
+  // sparse large-pos hangs and uint64_t UINT64_MAX wrap-around infinite loops.
+  std::vector<uint64_t> observed_positions;
+  observed_positions.reserve(b_cmd_map.size() + c_cmd_map.size() + 4);
+  for (const auto& [p, _] : b_cmd_map) observed_positions.push_back(p);
+  for (const auto& [p, _] : c_cmd_map) observed_positions.push_back(p);
+  for (const auto& [p, _] : b_ev_map) observed_positions.push_back(p);
+  for (const auto& [p, _] : c_ev_map) observed_positions.push_back(p);
+  for (const auto& [p, _] : b_m_map) observed_positions.push_back(p);
+  for (const auto& [p, _] : c_m_map) observed_positions.push_back(p);
+  std::sort(observed_positions.begin(), observed_positions.end());
+  observed_positions.erase(
+      std::unique(observed_positions.begin(), observed_positions.end()),
+      observed_positions.end());
+
+  for (const uint64_t pos : observed_positions) {
     const auto b_cit = b_cmd_map.find(pos);
     const auto c_cit = c_cmd_map.find(pos);
     if (b_cit == b_cmd_map.end() && c_cit == c_cmd_map.end()) {
@@ -295,8 +317,7 @@ ChunkDiffLocation BlockDiffLocator::LocateFirstDivergentChunk(
     const size_t min_ev = std::min(bevs.size(), cevs.size());
     for (size_t j = 0; j < min_ev; ++j) {
       if (!TraceAligner::EventsLogicallyEqual(*bevs[j], *cevs[j]) ||
-          bevs[j]->biz_seq != cevs[j]->biz_seq ||
-          bevs[j]->detail != cevs[j]->detail) {
+          bevs[j]->biz_seq != cevs[j]->biz_seq) {
         loc.first_diff_input_pos = pos;
         loc.first_diff_output_ordinal = bevs[j]->output_ordinal;
         loc.diff_kind = "EventDiff";
@@ -316,10 +337,6 @@ ChunkDiffLocation BlockDiffLocator::LocateFirstDivergentChunk(
           loc.field_name = "biz_seq";
           loc.baseline_value = std::to_string(bevs[j]->biz_seq);
           loc.candidate_value = std::to_string(cevs[j]->biz_seq);
-        } else if (bevs[j]->detail != cevs[j]->detail) {
-          loc.field_name = "detail";
-          loc.baseline_value = bevs[j]->detail;
-          loc.candidate_value = cevs[j]->detail;
         } else {
           loc.field_name = "event";
           loc.baseline_value = summarize_event(*bevs[j]);

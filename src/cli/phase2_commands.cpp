@@ -13,6 +13,7 @@
 #include "replaydelta/core/report/report_json_serializer.hpp"
 #include "replaydelta/core/report/report_markdown_renderer.hpp"
 #include "replaydelta/core/util/sha256.hpp"
+#include "replaydelta/core/util/utf8_path.hpp"
 #include "replaydelta/io/mcap/mcap_archive_reader.hpp"
 #include "replaydelta/recovery/recovery_coordinator.hpp"
 
@@ -179,7 +180,7 @@ BuildMetadata make_phase2_build_meta(const SideConfig& cfg) {
   BuildMetadata m;
   m.git_commit = REPLAYDELTA_GIT_COMMIT;
   m.build_config = REPLAYDELTA_BUILD_CONFIG;
-  m.compiler_ver = "MSVC";
+  m.compiler_ver = replaydelta::core::DetectCompilerVersion();
   m.cpp_std = std::to_string(__cplusplus);
   m.engine_id = cfg.engine_id;
   m.rule_version = cfg.rule_version;
@@ -208,6 +209,7 @@ ExecutionRecord run_in_memory_sequence(const CaseManifest& manifest,
   }
 
   uint64_t last_pos = 0;
+  bool aborted_early = false;
   for (size_t i = 0; i < cmds.size(); ++i) {
     OrderCommand cmd = cmds[i];
     cmd.input_pos = static_cast<uint64_t>(i + 1);
@@ -225,22 +227,37 @@ ExecutionRecord run_in_memory_sequence(const CaseManifest& manifest,
       rec.events.push_back(std::move(ev));
     }
 
+    if (cfg.fault_profile == "abort-before-endmarker-at-pos-3" && cmd.input_pos == 3) {
+      aborted_early = true;
+      break;
+    }
+
     CommandEndMarker marker;
     marker.input_pos = cmd.input_pos;
     marker.biz_seq = cmd.biz_seq;
     marker.end_status = step.end_status;
     marker.emitted_event_count = static_cast<uint32_t>(step.events.size());
-    marker.source_read_status = "ok";
+    marker.source_read_status =
+        step.diagnostic.empty() ? "ok" : step.diagnostic;
     rec.end_markers.push_back(std::move(marker));
+
+    if (step.end_status == CommandEndStatus::Aborted) {
+      aborted_early = true;
+      break;
+    }
   }
 
-  const VisibilityScope scope =
-      cfg.sample_full_queue ? VisibilityScope::FullQueueOrder : VisibilityScope::TotalsOnly;
-  StateSample final_sample = adapter->CaptureStateSample(SamplePoint::EndOfRun, last_pos, scope);
-  rec.order_reported_active_qty = final_sample.reported_active_qty_by_order;
-  rec.order_raw_open_qty = final_sample.raw_open_qty_by_order;
-  rec.state_samples.push_back(std::move(final_sample));
-  rec.has_clean_eof_summary = true;
+  if (!aborted_early) {
+    const VisibilityScope scope =
+        cfg.sample_full_queue ? VisibilityScope::FullQueueOrder : VisibilityScope::TotalsOnly;
+    StateSample final_sample = adapter->CaptureStateSample(SamplePoint::EndOfRun, last_pos, scope);
+    rec.order_reported_active_qty = final_sample.reported_active_qty_by_order;
+    rec.order_raw_open_qty = final_sample.raw_open_qty_by_order;
+    rec.state_samples.push_back(std::move(final_sample));
+    rec.has_clean_eof_summary = true;
+  } else {
+    rec.has_clean_eof_summary = false;
+  }
   return rec;
 }
 
@@ -359,7 +376,10 @@ int handle_recovery_demo(const std::vector<std::string>& args) {
   }
   const SubmitOutcome retry_before = coord_before.SubmitCommand("S_37", make_sell_37(37), RunSide::Candidate);
   std::string ic_before;
-  (void)coord_before.CheckStoreIntegrity(ic_before, err);
+  if (!coord_before.CheckStoreIntegrity(ic_before, err)) {
+    std::cerr << "CheckStoreIntegrity (before-case) failed: " << err << "\n";
+    return 2;
+  }
 
   // Scenario B: Crash AFTER commit, BEFORE receipt (real subprocess _Exit(42)) -> recover ->
   // first retry S_37 (0 new trades, reused) -> advance state with B101 + S_post -> second retry S_37 (0 new trades)
@@ -399,7 +419,10 @@ int handle_recovery_demo(const std::vector<std::string>& args) {
   const SubmitOutcome conflict_after = coord_after.SubmitCommand("S_37", make_sell_37(38), RunSide::Candidate);
 
   std::string ic_after;
-  (void)coord_after.CheckStoreIntegrity(ic_after, err);
+  if (!coord_after.CheckStoreIntegrity(ic_after, err)) {
+    std::cerr << "CheckStoreIntegrity (after-case) failed: " << err << "\n";
+    return 2;
+  }
 
   // Export committed journal to MCAP (read-only exchange artifact) and compare against uninterrupted run.
   const std::filesystem::path exported_mcap = out_dir / "recovered_committed.mcap";
@@ -459,8 +482,11 @@ int handle_recovery_demo(const std::vector<std::string>& args) {
   VerdictEngine verdict_engine;
   const ReportModel cmp_report = verdict_engine.Evaluate(
       manifest, uninterrupted_rec, recovered_rec, evaluator);
-  (void)ReportJsonSerializer::WriteToFile(cmp_report, out_dir / "report.json", err);
-  (void)ReportMarkdownRenderer::WriteToFile(cmp_report, out_dir / "report.md", err);
+  if (!ReportJsonSerializer::WriteToFile(cmp_report, out_dir / "report.json", err) ||
+      !ReportMarkdownRenderer::WriteToFile(cmp_report, out_dir / "report.md", err)) {
+    std::cerr << "Failed writing recovery-demo compare report: " << err << "\n";
+    return 2;
+  }
 
   // Measure dual-path performance separately (in-memory only vs WAL FULL durable commit).
   std::vector<double> mem_us;
@@ -483,14 +509,22 @@ int handle_recovery_demo(const std::vector<std::string>& args) {
   std::filesystem::remove(PathFromUtf8(PathToUtf8(db_bench) + "-shm"), ec);
   RecoveryCoordinator bench_coord;
   RecoverySummary bench_sum;
-  (void)bench_coord.OpenAndRecover(db_bench, bench_sum, err);
+  if (!bench_coord.OpenAndRecover(db_bench, bench_sum, err)) {
+    std::cerr << "Recovery benchmark OpenAndRecover failed: " << err << "\n";
+    return 2;
+  }
   std::vector<double> wal_us;
   wal_us.reserve(full_seq.size());
   const auto wal_t0 = std::chrono::steady_clock::now();
   for (size_t i = 0; i < full_seq.size(); ++i) {
     const auto s0 = std::chrono::steady_clock::now();
-    (void)bench_coord.SubmitCommand("BENCH_" + std::to_string(i + 1), full_seq[i], RunSide::Baseline);
+    const SubmitOutcome b_out =
+        bench_coord.SubmitCommand("BENCH_" + std::to_string(i + 1), full_seq[i], RunSide::Baseline);
     const auto s1 = std::chrono::steady_clock::now();
+    if (b_out.status != SubmitStatus::Committed) {
+      std::cerr << "Recovery benchmark SubmitCommand failed: " << b_out.error_message << "\n";
+      return 2;
+    }
     wal_us.push_back(std::chrono::duration<double, std::micro>(s1 - s0).count());
   }
   const double wal_total_ms =
@@ -579,7 +613,10 @@ int handle_recovery_demo(const std::vector<std::string>& args) {
           {"p50_us", wal_stats.p50_us},
           {"p99_us", wal_stats.p99_us}}}}}};
 
-  (void)write_text_file(out_dir / "recovery_demo_report.json", summary_json.dump(2) + "\n", err);
+  if (!write_text_file(out_dir / "recovery_demo_report.json", summary_json.dump(2) + "\n", err)) {
+    std::cerr << err << "\n";
+    return 2;
+  }
 
   std::ostringstream md;
   md << "# ReplayDelta Phase 2A 恢复验收报告（100 笔同价买单）\n\n";
@@ -604,7 +641,10 @@ int handle_recovery_demo(const std::vector<std::string>& args) {
      << " | " << mem_stats.ops_per_sec << " | " << mem_stats.p50_us << " | " << mem_stats.p99_us << " |\n";
   md << "| 可恢复 WAL `FULL` (`recoverable_wal_full`) | " << wal_stats.count << " | " << wal_stats.total_ms
      << " | " << wal_stats.ops_per_sec << " | " << wal_stats.p50_us << " | " << wal_stats.p99_us << " |\n";
-  (void)write_text_file(out_dir / "recovery_demo_report.md", md.str(), err);
+  if (!write_text_file(out_dir / "recovery_demo_report.md", md.str(), err)) {
+    std::cerr << err << "\n";
+    return 2;
+  }
 
   std::cout << "[ReplayDelta Phase 2A recovery-demo] sqlite=" << JournalStore::SqliteLibVersion()
             << " passed=" << (all_ok ? "true" : "false")
@@ -654,16 +694,25 @@ int handle_chunk_diff(const std::vector<std::string>& args) {
     return 2;
   }
 
-  const ChunkDiffLocation loc = BlockDiffLocator::LocateFirstDivergentChunk(b_rec, c_rec, chunk_size);
   const std::filesystem::path out_dir = PathFromUtf8(*out_dir_arg);
   if (!ensure_dir(out_dir, err)) {
     std::cerr << err << "\n";
     return 2;
   }
 
+  const bool incomplete_stream =
+      (!b_rec.mcap_read_ok || !c_rec.mcap_read_ok ||
+       b_rec.has_truncated_tail || c_rec.has_truncated_tail);
+  const ChunkDiffLocation loc = BlockDiffLocator::LocateFirstDivergentChunk(b_rec, c_rec, chunk_size);
+
   nlohmann::json j{
       {"schema_version", "rd.chunk_diff.v1"},
       {"chunk_size", chunk_size},
+      {"incomplete_evidence", incomplete_stream},
+      {"baseline_mcap_read_ok", b_rec.mcap_read_ok},
+      {"candidate_mcap_read_ok", c_rec.mcap_read_ok},
+      {"baseline_has_truncated_tail", b_rec.has_truncated_tail},
+      {"candidate_has_truncated_tail", c_rec.has_truncated_tail},
       {"diverged", loc.diverged},
       {"total_baseline_chunks", loc.total_baseline_chunks},
       {"total_candidate_chunks", loc.total_candidate_chunks},
@@ -681,19 +730,23 @@ int handle_chunk_diff(const std::vector<std::string>& args) {
       {"first_diff_output_ordinal",
        loc.first_diff_output_ordinal.has_value() ? nlohmann::json(*loc.first_diff_output_ordinal)
                                                  : nlohmann::json(nullptr)},
-      {"diff_kind", loc.diff_kind},
+      {"diff_kind", incomplete_stream && !loc.diverged ? std::string("IncompleteEvidence") : loc.diff_kind},
       {"field_name", loc.field_name},
       {"baseline_value", loc.baseline_value},
       {"candidate_value", loc.candidate_value},
       {"baseline_locator", loc.baseline_locator},
       {"candidate_locator", loc.candidate_locator}};
-  (void)write_text_file(out_dir / "chunk_diff_report.json", j.dump(2) + "\n", err);
+  if (!write_text_file(out_dir / "chunk_diff_report.json", j.dump(2) + "\n", err)) {
+    std::cerr << err << "\n";
+    return 2;
+  }
 
   std::ostringstream md;
   md << "# ReplayDelta 分块摘要定位报告\n\n";
   md << "- 块大小 (`chunk_size`): `" << chunk_size << "`（按完整命令边界切块，非字节截断、非点状态二分）\n";
   md << "- 块总数: Baseline `" << loc.total_baseline_chunks << "` / Candidate `" << loc.total_candidate_chunks << "`\n";
   md << "- 跳过一致前缀块数: `" << loc.chunks_skipped << "`\n";
+  md << "- 证据不完整 (`incomplete_evidence`): `" << (incomplete_stream ? "true" : "false") << "`\n";
   md << "- 是否检出差异: `" << (loc.diverged ? "true" : "false") << "`\n";
   if (loc.diverged) {
     md << "- 首个不一致块: `#" << loc.first_divergent_chunk_index.value_or(0)
@@ -702,10 +755,17 @@ int handle_chunk_diff(const std::vector<std::string>& args) {
        << "` (`" << loc.diff_kind << "` / `" << loc.field_name << "`: `"
        << loc.baseline_value << "` vs `" << loc.candidate_value << "`)\n";
   }
-  (void)write_text_file(out_dir / "chunk_diff_report.md", md.str(), err);
+  if (!write_text_file(out_dir / "chunk_diff_report.md", md.str(), err)) {
+    std::cerr << err << "\n";
+    return 2;
+  }
 
   std::cout << "[ReplayDelta chunk-diff] diverged=" << (loc.diverged ? "true" : "false")
+            << " incomplete=" << (incomplete_stream ? "true" : "false")
             << " skipped=" << loc.chunks_skipped << "\n";
+  if (incomplete_stream) {
+    return 12;
+  }
   return loc.diverged ? 10 : 0;
 }
 
@@ -731,7 +791,8 @@ int handle_reduce(const std::vector<std::string>& args) {
       budget.max_reruns = static_cast<size_t>(v);
     } else if (args[i] == "--time-budget-ms" && i + 1 < args.size()) {
       uint64_t v = 0;
-      if (!parse_u64(args[++i], v) || v == 0) {
+      if (!parse_u64(args[++i], v) || v == 0 ||
+          v > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
         std::cerr << "Invalid --time-budget-ms\n";
         return 2;
       }
@@ -756,6 +817,18 @@ int handle_reduce(const std::vector<std::string>& args) {
     return 2;
   }
 
+  // Enforce frozen input archive SHA-256 verification before reading commands.
+  const auto actual_archive_sha = sha256_file_hex(manifest.resolved_input_path, err);
+  if (!actual_archive_sha.has_value()) {
+    std::cerr << "Failed hashing input archive for reduce: " << err << "\n";
+    return 2;
+  }
+  if (*actual_archive_sha != manifest.input_sha256) {
+    std::cerr << "InputSha256Mismatch in reduce: manifest expects '" << manifest.input_sha256
+              << "', archive file has '" << *actual_archive_sha << "'\n";
+    return 2;
+  }
+
   replaydelta::io::mcap::McapArchiveReader reader;
   const ArchiveReadResult read_res = reader.ReadCommands(manifest, manifest.baseline_spec.read_order);
   if (!read_res.mcap_read_ok || read_res.error_kind != ArchiveErrorKind::None) {
@@ -763,12 +836,43 @@ int handle_reduce(const std::vector<std::string>& args) {
     return 2;
   }
 
+  std::unordered_map<uint64_t, size_t> cand_order_rank;
+  const bool diff_read_order = (manifest.baseline_spec.read_order != manifest.candidate_spec.read_order);
+  std::vector<OrderCommand> cand_orig_cmds = read_res.commands;
+  if (diff_read_order) {
+    const ArchiveReadResult cand_read = reader.ReadCommands(manifest, manifest.candidate_spec.read_order);
+    if (!cand_read.mcap_read_ok || cand_read.error_kind != ArchiveErrorKind::None) {
+      std::cerr << "Failed to read candidate commands for reduction: " << cand_read.mcap_read_error << "\n";
+      return 2;
+    }
+    cand_orig_cmds = cand_read.commands;
+    for (size_t idx = 0; idx < cand_orig_cmds.size(); ++idx) {
+      cand_order_rank[cand_orig_cmds[idx].biz_seq] = idx;
+    }
+  }
+
+  auto order_for_candidate = [&](const std::vector<OrderCommand>& sub) -> std::vector<OrderCommand> {
+    if (!diff_read_order) {
+      return sub;
+    }
+    std::vector<OrderCommand> ordered = sub;
+    std::stable_sort(ordered.begin(), ordered.end(),
+                     [&](const OrderCommand& a, const OrderCommand& b) {
+                       const auto ia = cand_order_rank.find(a.biz_seq);
+                       const auto ib = cand_order_rank.find(b.biz_seq);
+                       const size_t ra = (ia != cand_order_rank.end()) ? ia->second : SIZE_MAX;
+                       const size_t rb = (ib != cand_order_rank.end()) ? ib->second : SIZE_MAX;
+                       return ra < rb;
+                     });
+    return ordered;
+  };
+
   OrderBookInvariantsEvaluator evaluator;
   VerdictEngine verdict_engine;
   const ExecutionRecord orig_base =
       run_in_memory_sequence(manifest, manifest.baseline_spec, RunSide::Baseline, read_res.commands);
   const ExecutionRecord orig_cand =
-      run_in_memory_sequence(manifest, manifest.candidate_spec, RunSide::Candidate, read_res.commands);
+      run_in_memory_sequence(manifest, manifest.candidate_spec, RunSide::Candidate, cand_orig_cmds);
   const ReportModel orig_report = verdict_engine.Evaluate(manifest, orig_base, orig_cand, evaluator);
 
   const auto sig = FailureSignature::ExtractFromReport(orig_report, preserve_convergence);
@@ -780,7 +884,8 @@ int handle_reduce(const std::vector<std::string>& args) {
 
   ReductionEvalFn eval_fn = [&](const std::vector<OrderCommand>& sub) -> std::optional<ReportModel> {
     const ExecutionRecord b = run_in_memory_sequence(manifest, manifest.baseline_spec, RunSide::Baseline, sub);
-    const ExecutionRecord c = run_in_memory_sequence(manifest, manifest.candidate_spec, RunSide::Candidate, sub);
+    const ExecutionRecord c =
+        run_in_memory_sequence(manifest, manifest.candidate_spec, RunSide::Candidate, order_for_candidate(sub));
     return verdict_engine.Evaluate(manifest, b, c, evaluator);
   };
 
@@ -823,7 +928,10 @@ int handle_reduce(const std::vector<std::string>& args) {
       {"budget", {{"max_reruns", budget.max_reruns}, {"time_budget_ms", budget.time_budget_ms}}},
       {"dag_preserving_reducer", serialize_outcome(cmp.dag_outcome)},
       {"ddmin_baseline", serialize_outcome(cmp.ddmin_outcome)}};
-  (void)write_text_file(out_dir / "reduction_report.json", j.dump(2) + "\n", err);
+  if (!write_text_file(out_dir / "reduction_report.json", j.dump(2) + "\n", err)) {
+    std::cerr << err << "\n";
+    return 2;
+  }
 
   std::ostringstream md;
   md << "# ReplayDelta 案例缩减对照报告 (`" << manifest.case_id << "`)\n\n";
@@ -842,7 +950,10 @@ int handle_reduce(const std::vector<std::string>& args) {
      << " | " << cmp.ddmin_outcome.original_command_count << " | " << cmp.ddmin_outcome.final_command_count
      << " | " << cmp.ddmin_outcome.reruns << " | " << cmp.ddmin_outcome.drift_rejections
      << " | " << cmp.ddmin_outcome.elapsed_ms << " |\n";
-  (void)write_text_file(out_dir / "reduction_report.md", md.str(), err);
+  if (!write_text_file(out_dir / "reduction_report.md", md.str(), err)) {
+    std::cerr << err << "\n";
+    return 2;
+  }
 
   std::cout << "[ReplayDelta reduce] dag=" << cmp.dag_outcome.final_command_count
             << " (" << cmp.dag_outcome.reruns << " reruns) vs ddmin="

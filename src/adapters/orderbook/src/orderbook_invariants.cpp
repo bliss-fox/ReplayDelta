@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <map>
 #include <numeric>
 #include <optional>
@@ -25,7 +26,53 @@ using replaydelta::core::ExecutionRecord;
 using replaydelta::core::InvariantEvaluationResult;
 using replaydelta::core::InvariantViolation;
 using replaydelta::core::InvariantViolationKind;
+using replaydelta::core::kMaxSafePrice;
+using replaydelta::core::kMaxSafeQty;
 using replaydelta::core::OrderAccounting;
+
+bool checked_add_i64(int64_t a, int64_t b, int64_t& out) noexcept {
+  if ((b > 0 && a > std::numeric_limits<int64_t>::max() - b) ||
+      (b < 0 && a < std::numeric_limits<int64_t>::min() - b)) {
+    return false;
+  }
+  out = a + b;
+  return true;
+}
+
+void mul_u64_to_u128(uint64_t a, uint64_t b, uint64_t& hi, uint64_t& lo) noexcept {
+  const uint64_t a_lo = a & 0xFFFFFFFFULL;
+  const uint64_t a_hi = a >> 32;
+  const uint64_t b_lo = b & 0xFFFFFFFFULL;
+  const uint64_t b_hi = b >> 32;
+  const uint64_t p0 = a_lo * b_lo;
+  const uint64_t p1 = a_lo * b_hi;
+  const uint64_t p2 = a_hi * b_lo;
+  const uint64_t p3 = a_hi * b_hi;
+  const uint64_t mid = (p0 >> 32) + (p1 & 0xFFFFFFFFULL) + (p2 & 0xFFFFFFFFULL);
+  hi = p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32);
+  lo = (mid << 32) | (p0 & 0xFFFFFFFFULL);
+}
+
+// Computes exact floor((a * b) / d) and (a * b) % d with zero 64-bit overflow (a <= d, b <= d, d > 0).
+void safe_mul_div_mod_u64(uint64_t a, uint64_t b, uint64_t d,
+                          uint64_t& out_q, uint64_t& out_r) noexcept {
+  uint64_t hi = 0;
+  uint64_t lo = 0;
+  mul_u64_to_u128(a, b, hi, lo);
+  uint64_t rem = hi % d;
+  uint64_t q = 0;
+  for (int bit = 63; bit >= 0; --bit) {
+    const uint64_t next_bit = (lo >> bit) & 1ULL;
+    const bool carry = (rem >> 63) != 0;
+    rem = (rem << 1) | next_bit;
+    if (carry || rem >= d) {
+      rem -= d;
+      q |= (1ULL << bit);
+    }
+  }
+  out_q = q;
+  out_r = rem;
+}
 using replaydelta::core::OrderCommand;
 using replaydelta::core::OrderSide;
 using replaydelta::core::RunSide;
@@ -201,7 +248,9 @@ std::optional<std::string> verify_pro_rata_command_allocation(
       const ShadowOrder& o = shadow_orders[idx];
       if (o.independent_active_qty > 0 && !o.has_completed_cancel) {
         active.push_back(&o);
-        total_resting += o.independent_active_qty;
+        if (!checked_add_i64(total_resting, o.independent_active_qty, total_resting)) {
+          return "ProRataFormulaMismatch: resting level quantity sum overflowed int64_t";
+        }
       }
     }
     if (active.empty() || total_resting <= 0) {
@@ -225,9 +274,11 @@ std::optional<std::string> verify_pro_rata_command_allocation(
       bool any_rem = false;
       for (size_t i = 0; i < active.size(); ++i) {
         const uint64_t u_rest = static_cast<uint64_t>(active[i]->independent_active_qty);
-        const uint64_t num = u_take * u_rest;
-        shares[i] = std::min(static_cast<int64_t>(num / u_total), active[i]->independent_active_qty);
-        rems[i] = num % u_total;
+        uint64_t q_share = 0;
+        uint64_t r_share = 0;
+        safe_mul_div_mod_u64(u_take, u_rest, u_total, q_share, r_share);
+        shares[i] = std::min(static_cast<int64_t>(q_share), active[i]->independent_active_qty);
+        rems[i] = r_share;
         sum_shares += shares[i];
         if (rems[i] != 0) {
           any_rem = true;
@@ -290,7 +341,15 @@ std::optional<std::string> verify_pro_rata_command_allocation(
   }
   for (const auto& ev : cmd_events) {
     if (ev.event_kind == TraceEventKind::Trade) {
-      actual_by_maker[ev.counterparty_order_id] += ev.qty_lots;
+      if (ev.qty_lots <= 0) {
+        return "ProRataFormulaMismatch: non-positive Trade qty_lots=" + std::to_string(ev.qty_lots);
+      }
+      int64_t sum = 0;
+      if (!checked_add_i64(actual_by_maker[ev.counterparty_order_id], ev.qty_lots, sum)) {
+        return "ProRataFormulaMismatch: observed fill sum overflowed int64_t for maker=" +
+               ev.counterparty_order_id;
+      }
+      actual_by_maker[ev.counterparty_order_id] = sum;
     }
   }
 
@@ -384,13 +443,28 @@ InvariantEvaluationResult OrderBookInvariantsEvaluator::Evaluate(
     if (cmd.cmd_type == CommandType::NewLimit) {
       if (order_index_by_id.find(cmd.order_id) != order_index_by_id.end()) {
         if (has_valid_marker) {
-          add_violation(default_run_side,
-                        InvariantViolationKind::UnexpectedBookState,
-                        pos,
-                        cmd.biz_seq,
-                        cmd.order_id,
-                        "Duplicate NewLimit order_id in execution sequence: " + cmd.order_id,
-                        cmd.raw_locator);
+          const CommandEndMarker& dup_marker = marker_it->second;
+          const auto dup_ev_it = events_by_pos.find(pos);
+          bool has_side_effect = false;
+          if (dup_ev_it != events_by_pos.end()) {
+            for (const auto& ev : dup_ev_it->second) {
+              if (ev.event_kind == TraceEventKind::OrderAccepted ||
+                  ev.event_kind == TraceEventKind::Trade ||
+                  ev.event_kind == TraceEventKind::OrderCancelled) {
+                has_side_effect = true;
+                break;
+              }
+            }
+          }
+          if (dup_marker.end_status != CommandEndStatus::Rejected || has_side_effect) {
+            add_violation(default_run_side,
+                          InvariantViolationKind::UnexpectedBookState,
+                          pos,
+                          cmd.biz_seq,
+                          cmd.order_id,
+                          "Duplicate NewLimit order_id was not cleanly rejected: " + cmd.order_id,
+                          cmd.raw_locator);
+          }
         }
         continue;
       }
@@ -454,6 +528,20 @@ InvariantEvaluationResult OrderBookInvariantsEvaluator::Evaluate(
       }
 
       if (marker.end_status != CommandEndStatus::Completed) {
+        continue;
+      }
+
+      if (cmd.qty_lots <= 0 || cmd.qty_lots > kMaxSafeQty ||
+          cmd.price_ticks <= 0 || cmd.price_ticks > kMaxSafePrice) {
+        add_violation(default_run_side,
+                      InvariantViolationKind::UnexpectedBookState,
+                      pos,
+                      cmd.biz_seq,
+                      cmd.order_id,
+                      "Completed NewLimit has out-of-bounds qty_lots (" +
+                          std::to_string(cmd.qty_lots) + ") or price_ticks (" +
+                          std::to_string(cmd.price_ticks) + ")",
+                      cmd.raw_locator);
         continue;
       }
 
@@ -543,7 +631,8 @@ InvariantEvaluationResult OrderBookInvariantsEvaluator::Evaluate(
         ShadowOrder& taker = shadow_orders[taker_idx];
         ShadowOrder& maker = shadow_orders[maker_idx];
 
-        if (taker_idx == maker_idx ||
+        if (taker_idx != current_order_idx ||
+            taker_idx == maker_idx ||
             !taker.accepted ||
             !maker.accepted ||
             taker.side == maker.side ||
@@ -556,8 +645,9 @@ InvariantEvaluationResult OrderBookInvariantsEvaluator::Evaluate(
                         pos,
                         cmd.biz_seq,
                         ev.subject_order_id,
-                        "Trade violates order state or quantity bounds (taker=" +
-                            taker.order_id + ", maker=" + maker.order_id +
+                        "Trade violates taker identity, order state, or quantity bounds (cmd_order=" +
+                            cmd.order_id + ", taker=" + taker.order_id +
+                            ", maker=" + maker.order_id +
                             ", qty=" + std::to_string(ev.qty_lots) + ")",
                         event_locator(ev, cmd));
           continue;
@@ -672,6 +762,37 @@ InvariantEvaluationResult OrderBookInvariantsEvaluator::Evaluate(
       }
 
       if (shadow_orders[current_order_idx].independent_active_qty > 0) {
+        if (!is_pro_rata) {
+          if (shadow_orders[current_order_idx].side == OrderSide::Buy) {
+            const auto best_ask = best_active_price(resting_asks, shadow_orders);
+            if (best_ask.has_value() && shadow_orders[current_order_idx].price_ticks >= *best_ask) {
+              add_violation(default_run_side,
+                            InvariantViolationKind::PriceRuleViolation,
+                            pos,
+                            cmd.biz_seq,
+                            shadow_orders[current_order_idx].order_id,
+                            "Resting buy order " + shadow_orders[current_order_idx].order_id +
+                                " at price " + std::to_string(shadow_orders[current_order_idx].price_ticks) +
+                                " crosses opposing best ask " + std::to_string(*best_ask) +
+                                " without matching",
+                            cmd.raw_locator);
+            }
+          } else if (shadow_orders[current_order_idx].side == OrderSide::Sell) {
+            const auto best_bid = best_active_price(resting_bids, shadow_orders);
+            if (best_bid.has_value() && shadow_orders[current_order_idx].price_ticks <= *best_bid) {
+              add_violation(default_run_side,
+                            InvariantViolationKind::PriceRuleViolation,
+                            pos,
+                            cmd.biz_seq,
+                            shadow_orders[current_order_idx].order_id,
+                            "Resting sell order " + shadow_orders[current_order_idx].order_id +
+                                " at price " + std::to_string(shadow_orders[current_order_idx].price_ticks) +
+                                " crosses opposing best bid " + std::to_string(*best_bid) +
+                                " without matching",
+                            cmd.raw_locator);
+            }
+          }
+        }
         if (shadow_orders[current_order_idx].side == OrderSide::Buy) {
           insert_by_arrival_pos(resting_bids[shadow_orders[current_order_idx].price_ticks],
                                 current_order_idx,
@@ -740,7 +861,8 @@ InvariantEvaluationResult OrderBookInvariantsEvaluator::Evaluate(
         ShadowOrder& subj = shadow_orders[subj_idx];
         if (!subj.accepted ||
             ev.subject_order_id != cmd.order_id ||
-            ev.qty_lots < 0 ||
+            subj.independent_active_qty <= 0 ||
+            ev.qty_lots <= 0 ||
             ev.qty_lots > subj.independent_active_qty) {
           add_violation(ev.run_side,
                         InvariantViolationKind::UnexpectedBookState,
@@ -873,9 +995,13 @@ InvariantEvaluationResult OrderBookInvariantsEvaluator::Evaluate(
           " differs from independent_active_qty=" + std::to_string(acct.independent_active_qty);
     }
 
-    const int64_t accounted_sum =
-        acct.q_filled + acct.reported_active_qty + acct.q_cancelled;
-    const bool eq1_self_conservation = (acct.q_accepted == accounted_sum);
+    int64_t sum_fc = 0;
+    int64_t accounted_sum = 0;
+    const bool sum_overflow =
+        (acct.reported_active_qty < 0) ||
+        !checked_add_i64(acct.q_filled, acct.reported_active_qty, sum_fc) ||
+        !checked_add_i64(sum_fc, acct.q_cancelled, accounted_sum);
+    const bool eq1_self_conservation = !sum_overflow && (acct.q_accepted == accounted_sum);
     const bool eq2_mapping_consistent =
         (acct.reported_active_qty == acct.independent_active_qty);
     const bool eq3_cancel_complete = acct.cancel_completeness_ok;
@@ -895,7 +1021,7 @@ InvariantEvaluationResult OrderBookInvariantsEvaluator::Evaluate(
         v.message = "OrderAccounting conservation violated for order " + so.order_id +
                     ": q_accepted=" + std::to_string(acct.q_accepted) +
                     ", q_filled+reported_active+q_cancelled=" +
-                    std::to_string(accounted_sum) +
+                    (sum_overflow ? std::string("<overflow/negative>") : std::to_string(accounted_sum)) +
                     " (q_filled=" + std::to_string(acct.q_filled) +
                     ", reported_active_qty=" + std::to_string(acct.reported_active_qty) +
                     ", q_cancelled=" + std::to_string(acct.q_cancelled) +

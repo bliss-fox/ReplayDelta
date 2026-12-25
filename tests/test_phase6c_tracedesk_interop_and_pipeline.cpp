@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <regex>
+#include <set>
 #include <string>
 
 using namespace replaydelta::tests;
@@ -33,16 +34,24 @@ void assert_matches_tracedesk_client_decode_contract(const std::filesystem::path
 
   const std::regex id_re("^[A-Za-z0-9_-]{1,48}$");
   const std::regex hex64_re("^[a-f0-9]{64}$");
+  std::set<std::string> seen_ids;
   for (const auto& r : m["runs"]) {
     REQUIRE(r["id"].is_string());
-    REQUIRE(std::regex_match(r["id"].get<std::string>(), id_re));
+    const std::string rid = r["id"].get<std::string>();
+    REQUIRE(std::regex_match(rid, id_re));
+    REQUIRE(seen_ids.insert(rid).second);
     REQUIRE(r["loaded"].is_string());
     REQUIRE(std::regex_match(r["loaded"].get<std::string>(), hex64_re));
     REQUIRE(r["rule"].is_string());
+    REQUIRE_FALSE(r["rule"].get<std::string>().empty());
     REQUIRE(r["input"].is_string());
+    REQUIRE_FALSE(r["input"].get<std::string>().empty());
     REQUIRE(r["clock"].is_string());
+    REQUIRE_FALSE(r["clock"].get<std::string>().empty());
     REQUIRE(r["command"].is_string());
+    REQUIRE_FALSE(r["command"].get<std::string>().empty());
     REQUIRE(r["kind"].is_string());
+    REQUIRE_FALSE(r["kind"].get<std::string>().empty());
     REQUIRE(r["complete"].is_boolean());
     REQUIRE(r["issued"].is_number_integer());
     REQUIRE(r["issued"].get<int64_t>() >= 0);

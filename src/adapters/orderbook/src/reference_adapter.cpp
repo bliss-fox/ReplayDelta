@@ -12,6 +12,7 @@
 #include <numeric>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -723,6 +724,29 @@ bool ReferenceBookAdapter::RestoreFullSnapshot(const std::string& state_blob,
       o.rejected = oj.at("rejected").get<bool>();
       o.cancelled = oj.at("cancelled").get<bool>();
 
+      if (o.order_id.empty()) {
+        error = "Snapshot order has empty order_id";
+        return false;
+      }
+      if (o.price_ticks <= 0 || o.price_ticks > kMaxSafePrice) {
+        error = "Snapshot order price_ticks out of safe bounds: " + o.order_id;
+        return false;
+      }
+      if (o.initial_qty <= 0 || o.initial_qty > kMaxSafeQty) {
+        error = "Snapshot order initial_qty out of safe bounds: " + o.order_id;
+        return false;
+      }
+      if (o.filled_qty < 0 || o.cancelled_qty < 0 ||
+          o.filled_qty > o.initial_qty ||
+          o.cancelled_qty > (o.initial_qty - o.filled_qty)) {
+        error = "Snapshot order accounting quantities out of bounds: " + o.order_id;
+        return false;
+      }
+      if (o.rejected && (o.filled_qty != 0 || o.cancelled_qty != 0)) {
+        error = "Snapshot rejected order has non-zero fills or cancels: " + o.order_id;
+        return false;
+      }
+
       if (new_order_by_id.find(o.order_id) != new_order_by_id.end()) {
         error = "Duplicate order_id in snapshot: " + o.order_id;
         return false;
@@ -731,15 +755,28 @@ bool ReferenceBookAdapter::RestoreFullSnapshot(const std::string& state_blob,
       new_order_by_id.emplace(stored.order_id, &stored);
     }
 
+    std::unordered_set<std::string> queued_order_ids;
     auto decode_book = [&](const nlohmann::json& arr, auto& out_book, OrderSide expected_side) -> bool {
       for (const auto& lvl : arr) {
         const int64_t price = lvl.at("price_ticks").get<int64_t>();
+        if (price <= 0 || price > kMaxSafePrice) {
+          error = "Snapshot book level price_ticks out of bounds";
+          return false;
+        }
+        if (out_book.find(price) != out_book.end()) {
+          error = "Snapshot contains duplicate book price level: " + std::to_string(price);
+          return false;
+        }
         auto& vec = out_book[price];
         for (const auto& id_j : lvl.at("order_ids")) {
           const std::string oid = id_j.get<std::string>();
           auto it = new_order_by_id.find(oid);
           if (it == new_order_by_id.end()) {
             error = "Snapshot queue references unknown order_id: " + oid;
+            return false;
+          }
+          if (!queued_order_ids.insert(oid).second) {
+            error = "Snapshot queue contains duplicate order_id: " + oid;
             return false;
           }
           if (it->second->side != expected_side || it->second->price_ticks != price ||
@@ -758,6 +795,13 @@ bool ReferenceBookAdapter::RestoreFullSnapshot(const std::string& state_blob,
     if (!decode_book(j["bids"], new_bids, OrderSide::Buy) ||
         !decode_book(j["asks"], new_asks, OrderSide::Sell)) {
       return false;
+    }
+
+    for (const auto& o : new_orders) {
+      if (o.active_qty() > 0 && queued_order_ids.count(o.order_id) == 0) {
+        error = "Snapshot active order missing from resting book queues: " + o.order_id;
+        return false;
+      }
     }
 
     // Controlled fault injection for verifying snapshot queue-order corruption detection.

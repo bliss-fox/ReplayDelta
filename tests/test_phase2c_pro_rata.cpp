@@ -238,12 +238,18 @@ TEST_CASE("Phase 2C + 2B synergy: reducing FIFO vs Pro-Rata yields [A,B,S1] or [
   OrderBookInvariantsEvaluator evaluator;
   VerdictEngine engine;
   ReductionEvalFn eval_fn = [&](const std::vector<OrderCommand>& sub) -> std::optional<ReportModel> {
-    const ExecutionRecord br = exec_mem(fifo_cfg, RunSide::Baseline, sub);
-    const ExecutionRecord cr = exec_mem(pr_cfg, RunSide::Candidate, sub);
+    ExecutionRecord br = exec_mem(fifo_cfg, RunSide::Baseline, sub);
+    ExecutionRecord cr = exec_mem(pr_cfg, RunSide::Candidate, sub);
+    br.case_id = manifest.case_id;
+    br.input_sha256 = manifest.input_sha256;
+    cr.case_id = manifest.case_id;
+    cr.input_sha256 = manifest.input_sha256;
     return engine.Evaluate(manifest, br, cr, evaluator);
   };
 
-  const ExecutionRecord base_rec = exec_mem(fifo_cfg, RunSide::Baseline, cmds);
+  ExecutionRecord base_rec = exec_mem(fifo_cfg, RunSide::Baseline, cmds);
+  base_rec.case_id = manifest.case_id;
+  base_rec.input_sha256 = manifest.input_sha256;
   const auto orig_rep = eval_fn(cmds);
   REQUIRE(orig_rep.has_value());
 

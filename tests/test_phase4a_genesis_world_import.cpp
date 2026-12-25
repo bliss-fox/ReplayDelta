@@ -33,16 +33,29 @@ TEST_CASE("Phase 4A: JsonNumberToFixedDecimal expands scientific notation cleanl
   REQUIRE(zero.has_value());
   REQUIRE(*zero == "0");
 
-  // Reject NaN/Inf/absurd exponents/malformed scientific notation/int64 overflow.
+  // Phase 6A / v0.6.1 (P2-4 & P1-2): values exceeding int64 or 1e-30 (e.g. 9223372036854775808,
+  // 1e50, or Chrono 3D -1.977e-41) are accepted via bounded arbitrary-scale DecimalNormalize.
+  const auto big_int64_plus = GenesisWorldImporter::JsonNumberToFixedDecimal("9223372036854775808");
+  REQUIRE(big_int64_plus.has_value());
+  REQUIRE(*big_int64_plus == "9223372036854775808");
+  REQUIRE(ExactDecimal::DecimalNormalize(*big_int64_plus).has_value());
+
+  const auto e50 = GenesisWorldImporter::JsonNumberToFixedDecimal("1e50");
+  REQUIRE(e50.has_value());
+  REQUIRE(e50->size() == 51);
+  REQUIRE(ExactDecimal::DecimalNormalize(*e50).has_value());
+
+  // Reject NaN/Inf/absurd exponents (> 350)/malformed scientific notation.
   REQUIRE_FALSE(GenesisWorldImporter::JsonNumberToFixedDecimal("NaN").has_value());
-  REQUIRE_FALSE(GenesisWorldImporter::JsonNumberToFixedDecimal("1e50").has_value());
+  REQUIRE_FALSE(GenesisWorldImporter::JsonNumberToFixedDecimal("1e400").has_value());
+  REQUIRE_FALSE(GenesisWorldImporter::JsonNumberToFixedDecimal("1e-400").has_value());
+  REQUIRE_FALSE(GenesisWorldImporter::JsonNumberToFixedDecimal("1e9999").has_value());
   REQUIRE_FALSE(GenesisWorldImporter::JsonNumberToFixedDecimal("").has_value());
   REQUIRE_FALSE(GenesisWorldImporter::JsonNumberToFixedDecimal("1e+-2").has_value());
   REQUIRE_FALSE(GenesisWorldImporter::JsonNumberToFixedDecimal("1E+-0").has_value());
   REQUIRE_FALSE(GenesisWorldImporter::JsonNumberToFixedDecimal("1e").has_value());
   REQUIRE_FALSE(GenesisWorldImporter::JsonNumberToFixedDecimal("1e+").has_value());
   REQUIRE_FALSE(GenesisWorldImporter::JsonNumberToFixedDecimal("1e--2").has_value());
-  REQUIRE_FALSE(GenesisWorldImporter::JsonNumberToFixedDecimal("9223372036854775808").has_value());
 }
 
 TEST_CASE("Phase 4A: Authentic Genesis world_release JSON ingestion and audit end-to-end via CLI",

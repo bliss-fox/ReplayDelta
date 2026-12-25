@@ -14,6 +14,7 @@
 #include "replaydelta/core/pipeline/verdict_engine.hpp"
 #include "replaydelta/core/report/report_json_serializer.hpp"
 #include "replaydelta/core/report/report_markdown_renderer.hpp"
+#include "replaydelta/core/util/utf8_path.hpp"
 #include "replaydelta/io/mcap/mcap_archive_reader.hpp"
 
 #include <charconv>
@@ -41,19 +42,7 @@ using namespace replaydelta::core;
 using namespace replaydelta::cli;
 
 std::string detect_compiler_version() {
-#if defined(_MSC_FULL_VER)
-  return "MSVC " + std::to_string(_MSC_VER) + " (" + std::to_string(_MSC_FULL_VER) + ")";
-#elif defined(_MSC_VER)
-  return "MSVC " + std::to_string(_MSC_VER);
-#elif defined(__clang__)
-  return "Clang " + std::to_string(__clang_major__) + "." +
-         std::to_string(__clang_minor__) + "." + std::to_string(__clang_patchlevel__);
-#elif defined(__GNUC__)
-  return "GCC " + std::to_string(__GNUC__) + "." +
-         std::to_string(__GNUC_MINOR__) + "." + std::to_string(__GNUC_PATCHLEVEL__);
-#else
-  return "unknown";
-#endif
+  return replaydelta::core::DetectCompilerVersion();
 }
 
 BuildMetadata make_build_metadata(const SideConfig& config) {
@@ -137,6 +126,11 @@ std::unique_ptr<IOrderBookAdapter> create_adapter(const SideConfig& config, std:
     return nullptr;
   }
   if (config.engine_id == "liquibook_v2") {
+    if (config.rule_version == "pro_rata_by_resting_v1" || !config.pro_rata_rounding_policy.empty()) {
+      error = "IncompatibleConfig: engine 'liquibook_v2' does not support rule_version '" +
+              config.rule_version + "' or pro_rata_rounding_policy";
+      return nullptr;
+    }
     return std::make_unique<replaydelta::adapters::orderbook::LiquibookAdapter>(
         config.fault_profile);
   }
@@ -705,6 +699,12 @@ int handle_compare(const std::vector<std::string>& args) {
     return 2;
   }
 
+  if (!VerdictEngine::ValidateExecutionRecordsMatchManifest(
+          manifest, baseline_rec, candidate_rec, err, true)) {
+    std::cerr << "Preflight identity mismatch: " << err << "\n";
+    return 2;
+  }
+
   baseline_rec.repeatability_status = baseline_repeat.value_or(RepeatabilityStatus::NotChecked);
   candidate_rec.repeatability_status = candidate_repeat.value_or(RepeatabilityStatus::NotChecked);
 
@@ -984,78 +984,86 @@ int handle_pipeline(const std::vector<std::string>& args) {
 } // namespace
 
 int main(int argc, char** argv) {
-  InitializeUtf8Console();
+  try {
+    InitializeUtf8Console();
 
-  const std::vector<std::string> args = GetCommandLineArgsUtf8(argc, argv);
-  if (args.size() < 2) {
+    const std::vector<std::string> args = GetCommandLineArgsUtf8(argc, argv);
+    if (args.size() < 2) {
+      print_top_usage(std::cerr);
+      return 2;
+    }
+
+    const std::string& subcmd = args[1];
+    if (subcmd == "--help" || subcmd == "-h") {
+      print_top_usage(std::cout);
+      return 0;
+    }
+    if (subcmd == "run") {
+      return handle_run(args);
+    }
+    if (subcmd == "verify-repeat") {
+      return handle_verify_repeat(args);
+    }
+    if (subcmd == "compare") {
+      return handle_compare(args);
+    }
+    if (subcmd == "pipeline") {
+      return handle_pipeline(args);
+    }
+    if (subcmd == "recovery-worker") {
+      return handle_recovery_worker(args);
+    }
+    if (subcmd == "recovery-demo") {
+      return handle_recovery_demo(args);
+    }
+    if (subcmd == "chunk-diff") {
+      return handle_chunk_diff(args);
+    }
+    if (subcmd == "reduce") {
+      return handle_reduce(args);
+    }
+    if (subcmd == "genesis-import") {
+      return handle_genesis_import(args);
+    }
+    if (subcmd == "genesis-audit") {
+      return handle_genesis_audit(args);
+    }
+    if (subcmd == "timing-audit") {
+      return handle_timing_audit(args);
+    }
+    if (subcmd == "genesis-pipeline") {
+      return handle_genesis_pipeline(args);
+    }
+    if (subcmd == "bundle-pack") {
+      return handle_bundle_pack(args);
+    }
+    if (subcmd == "bundle-advise") {
+      return handle_bundle_advise(args);
+    }
+    if (subcmd == "bundle-signoff") {
+      return handle_bundle_signoff(args);
+    }
+    if (subcmd == "bundle-verify") {
+      return handle_bundle_verify(args);
+    }
+    if (subcmd == "tracedesk-export") {
+      return handle_tracedesk_export(args);
+    }
+    if (subcmd == "export-case") {
+      return handle_export_case(args);
+    }
+    if (subcmd == "bench") {
+      return handle_bench(args);
+    }
+
+    std::cerr << "Unknown subcommand: " << subcmd << "\n";
     print_top_usage(std::cerr);
     return 2;
+  } catch (const std::exception& ex) {
+    std::cerr << "Fatal unhandled exception: " << ex.what() << "\n";
+    return 2;
+  } catch (...) {
+    std::cerr << "Fatal unknown exception\n";
+    return 2;
   }
-
-  const std::string& subcmd = args[1];
-  if (subcmd == "--help" || subcmd == "-h") {
-    print_top_usage(std::cout);
-    return 0;
-  }
-  if (subcmd == "run") {
-    return handle_run(args);
-  }
-  if (subcmd == "verify-repeat") {
-    return handle_verify_repeat(args);
-  }
-  if (subcmd == "compare") {
-    return handle_compare(args);
-  }
-  if (subcmd == "pipeline") {
-    return handle_pipeline(args);
-  }
-  if (subcmd == "recovery-worker") {
-    return handle_recovery_worker(args);
-  }
-  if (subcmd == "recovery-demo") {
-    return handle_recovery_demo(args);
-  }
-  if (subcmd == "chunk-diff") {
-    return handle_chunk_diff(args);
-  }
-  if (subcmd == "reduce") {
-    return handle_reduce(args);
-  }
-  if (subcmd == "genesis-import") {
-    return handle_genesis_import(args);
-  }
-  if (subcmd == "genesis-audit") {
-    return handle_genesis_audit(args);
-  }
-  if (subcmd == "timing-audit") {
-    return handle_timing_audit(args);
-  }
-  if (subcmd == "genesis-pipeline") {
-    return handle_genesis_pipeline(args);
-  }
-  if (subcmd == "bundle-pack") {
-    return handle_bundle_pack(args);
-  }
-  if (subcmd == "bundle-advise") {
-    return handle_bundle_advise(args);
-  }
-  if (subcmd == "bundle-signoff") {
-    return handle_bundle_signoff(args);
-  }
-  if (subcmd == "bundle-verify") {
-    return handle_bundle_verify(args);
-  }
-  if (subcmd == "tracedesk-export") {
-    return handle_tracedesk_export(args);
-  }
-  if (subcmd == "export-case") {
-    return handle_export_case(args);
-  }
-  if (subcmd == "bench") {
-    return handle_bench(args);
-  }
-
-  std::cerr << "Unknown subcommand: " << subcmd << "\n";
-  print_top_usage(std::cerr);
-  return 2;
 }

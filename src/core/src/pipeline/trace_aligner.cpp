@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <iomanip>
 #include <map>
+#include <set>
 #include <sstream>
 
 namespace replaydelta::core {
@@ -16,11 +17,16 @@ std::string format_finding_id(const char* prefix, size_t one_based_index) {
 
 uint64_t compute_clean_prefix_count(
     const ExecutionRecord& rec,
-    const std::map<uint64_t, CommandEndMarker>& markers_by_pos) {
+    const std::map<uint64_t, CommandEndMarker>& markers_by_pos,
+    const std::map<uint64_t, std::vector<TraceEvent>>& events_by_pos,
+    const std::set<uint64_t>& duplicate_marker_positions) {
   uint64_t clean = 0;
   for (size_t i = 0; i < rec.actual_consumed_sequence.size(); ++i) {
     const uint64_t expected_pos = static_cast<uint64_t>(i + 1);
     if (rec.actual_consumed_sequence[i].input_pos != expected_pos) {
+      break;
+    }
+    if (duplicate_marker_positions.count(expected_pos) > 0) {
       break;
     }
     auto it = markers_by_pos.find(expected_pos);
@@ -29,6 +35,11 @@ uint64_t compute_clean_prefix_count(
     }
     if (it->second.end_status == CommandEndStatus::Aborted ||
         it->second.end_status == CommandEndStatus::MissingEndMarker) {
+      break;
+    }
+    const auto ev_it = events_by_pos.find(expected_pos);
+    const size_t actual_ev_count = (ev_it != events_by_pos.end()) ? ev_it->second.size() : 0;
+    if (static_cast<size_t>(it->second.emitted_event_count) != actual_ev_count) {
       break;
     }
     ++clean;
@@ -79,20 +90,28 @@ AlignmentResult TraceAligner::Align(const ExecutionRecord& baseline,
   }
 
   std::map<uint64_t, CommandEndMarker> b_markers_by_pos;
+  std::set<uint64_t> b_dup_markers;
   for (const auto& m : baseline.end_markers) {
-    b_markers_by_pos[m.input_pos] = m;
+    auto [it, inserted] = b_markers_by_pos.emplace(m.input_pos, m);
+    if (!inserted) {
+      b_dup_markers.insert(m.input_pos);
+    }
   }
   std::map<uint64_t, CommandEndMarker> c_markers_by_pos;
+  std::set<uint64_t> c_dup_markers;
   for (const auto& m : candidate.end_markers) {
-    c_markers_by_pos[m.input_pos] = m;
+    auto [it, inserted] = c_markers_by_pos.emplace(m.input_pos, m);
+    if (!inserted) {
+      c_dup_markers.insert(m.input_pos);
+    }
   }
 
   const uint64_t b_len = static_cast<uint64_t>(baseline.actual_consumed_sequence.size());
   const uint64_t c_len = static_cast<uint64_t>(candidate.actual_consumed_sequence.size());
   const uint64_t max_consumed = std::max(b_len, c_len);
 
-  const uint64_t b_clean = compute_clean_prefix_count(baseline, b_markers_by_pos);
-  const uint64_t c_clean = compute_clean_prefix_count(candidate, c_markers_by_pos);
+  const uint64_t b_clean = compute_clean_prefix_count(baseline, b_markers_by_pos, b_events_by_pos, b_dup_markers);
+  const uint64_t c_clean = compute_clean_prefix_count(candidate, c_markers_by_pos, c_events_by_pos, c_dup_markers);
 
   const bool b_complete = baseline.mcap_read_ok &&
                           baseline.has_clean_eof_summary &&
@@ -106,6 +125,8 @@ AlignmentResult TraceAligner::Align(const ExecutionRecord& baseline,
   auto append_incomplete_side_span = [&](const std::string& side_name,
                                          const ExecutionRecord& rec,
                                          const std::map<uint64_t, CommandEndMarker>& markers,
+                                         const std::map<uint64_t, std::vector<TraceEvent>>& evs_by_pos,
+                                         const std::set<uint64_t>& dup_markers,
                                          uint64_t clean_cnt) {
     const uint64_t rec_len = static_cast<uint64_t>(rec.actual_consumed_sequence.size());
     if (!rec.mcap_read_ok) {
@@ -133,10 +154,25 @@ AlignmentResult TraceAligner::Align(const ExecutionRecord& baseline,
       span.start_pos = clean_cnt + 1;
       span.end_pos = std::max<uint64_t>({span.start_pos, max_consumed, rec_len});
       auto mit = markers.find(span.start_pos);
-      if (mit != markers.end() && mit->second.end_status == CommandEndStatus::Aborted) {
+      const auto evit = evs_by_pos.find(span.start_pos);
+      const size_t actual_ev_count = (evit != evs_by_pos.end()) ? evit->second.size() : 0;
+      if (dup_markers.count(span.start_pos) > 0) {
+        span.reason = UnknownReason::MissingEndMarker;
+        span.detail = "Duplicate CommandEndMarker at input_pos=" + std::to_string(span.start_pos) +
+                      "; subsequent tail unconfirmed";
+      } else if (mit != markers.end() && mit->second.end_status == CommandEndStatus::Aborted) {
         span.reason = UnknownReason::AbortedCommand;
         span.detail = "Command at input_pos=" + std::to_string(span.start_pos) +
                       " ended with Aborted status; subsequent tail unconfirmed";
+      } else if (mit != markers.end() &&
+                 mit->second.end_status != CommandEndStatus::MissingEndMarker &&
+                 static_cast<size_t>(mit->second.emitted_event_count) != actual_ev_count) {
+        span.reason = UnknownReason::MissingEndMarker;
+        span.detail = "CommandEndMarker emitted_event_count (" +
+                      std::to_string(mit->second.emitted_event_count) +
+                      ") disagrees with observed event count (" +
+                      std::to_string(actual_ev_count) + ") at input_pos=" +
+                      std::to_string(span.start_pos) + "; lost or extra events";
       } else {
         span.reason = UnknownReason::MissingEndMarker;
         span.detail = "Missing CommandEndMarker at input_pos=" + std::to_string(span.start_pos) +
@@ -174,8 +210,8 @@ AlignmentResult TraceAligner::Align(const ExecutionRecord& baseline,
   if (!baseline.mcap_read_ok || !candidate.mcap_read_ok) {
     res.observed_prefix_start = 0;
     res.observed_prefix_end = 0;
-    append_incomplete_side_span("Baseline", baseline, b_markers_by_pos, b_clean);
-    append_incomplete_side_span("Candidate", candidate, c_markers_by_pos, c_clean);
+    append_incomplete_side_span("Baseline", baseline, b_markers_by_pos, b_events_by_pos, b_dup_markers, b_clean);
+    append_incomplete_side_span("Candidate", candidate, c_markers_by_pos, c_events_by_pos, c_dup_markers, c_clean);
   } else if (b_complete && c_complete) {
     // Both sides finished cleanly (whether equal or unequal lengths).
     res.observed_prefix_end = max_consumed;
@@ -184,8 +220,8 @@ AlignmentResult TraceAligner::Align(const ExecutionRecord& baseline,
     const uint64_t valid_prefix_end = std::min(b_clean, c_clean);
     res.observed_prefix_end = valid_prefix_end;
     res.observed_prefix_start = (valid_prefix_end > 0) ? 1 : 0;
-    append_incomplete_side_span("Baseline", baseline, b_markers_by_pos, b_clean);
-    append_incomplete_side_span("Candidate", candidate, c_markers_by_pos, c_clean);
+    append_incomplete_side_span("Baseline", baseline, b_markers_by_pos, b_events_by_pos, b_dup_markers, b_clean);
+    append_incomplete_side_span("Candidate", candidate, c_markers_by_pos, c_events_by_pos, c_dup_markers, c_clean);
   }
 
   for (size_t i = 0; i < res.unknown_intervals.size(); ++i) {
@@ -257,8 +293,12 @@ AlignmentResult TraceAligner::Align(const ExecutionRecord& baseline,
         slot.candidate_end_marker.has_value() &&
         slot.baseline_end_marker->end_status == CommandEndStatus::Completed &&
         slot.candidate_end_marker->end_status == CommandEndStatus::Completed &&
+        slot.baseline_end_marker->emitted_event_count == 0 &&
+        slot.candidate_end_marker->emitted_event_count == 0 &&
         slot.baseline_events.empty() &&
-        slot.candidate_events.empty();
+        slot.candidate_events.empty() &&
+        b_dup_markers.count(pos) == 0 &&
+        c_dup_markers.count(pos) == 0;
 
     if (slot.valid_zero_output) {
       slot.notes.push_back("ValidZeroOutput");

@@ -69,14 +69,18 @@ struct HumanSignoff {
   std::string signed_at_utc;
   std::string decision_note;
   std::string bundle_core_sha256_at_signoff;
+  std::string signoff_record_sha256; // Keyless content-addressing digest over signoff fields
 
   bool operator==(const HumanSignoff&) const = default;
 };
 
 struct EvidenceBundle {
   std::string schema_version{std::string(kEvidenceBundleSchemaVersion)};
+  // Explicitly documents that embedded digests are keyless SHA-256 content-addressing integrity checks
+  // (protects against accidental corruption/mismatch; non-repudiation requires external asymmetric signing).
+  std::string integrity_model{"keyless_sha256_content_addressing"};
 
-  // Mandatory cryptographic 5-tuple binding:
+  // Mandatory content-addressed 5-tuple binding:
   std::string case_sha256;
   std::string baseline_build_id;
   std::string candidate_build_id;
@@ -111,6 +115,7 @@ class EvidenceBundleManager {
 public:
   static std::string ComputeConditionFingerprint(const ConditionSnapshot& cond);
   static std::string ComputeBundleCoreDigest(const EvidenceBundle& bundle);
+  static std::string ComputeSignoffRecordDigest(const HumanSignoff& signoff);
 
   static bool PackFromFiles(const std::filesystem::path& case_path,
                             const std::filesystem::path& report_json_path,
@@ -148,7 +153,8 @@ public:
                                  const std::string& decision_note,
                                  const std::string& signed_at_utc,
                                  const std::optional<ConditionSnapshot>& active_conditions,
-                                 std::string& error);
+                                 std::string& error,
+                                 BundleVerificationResult* out_verification = nullptr);
 
   static BundleVerificationResult Verify(
       const EvidenceBundle& bundle,

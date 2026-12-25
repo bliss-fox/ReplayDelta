@@ -426,6 +426,55 @@ std::optional<RepeatabilityConflict> VerdictEngine::CompareExecutionRecordsForRe
   return std::nullopt;
 }
 
+bool VerdictEngine::ValidateExecutionRecordsMatchManifest(
+    const CaseManifest& manifest,
+    const ExecutionRecord& baseline,
+    const ExecutionRecord& candidate,
+    std::string& error,
+    bool require_non_empty_identity) {
+  auto check_side = [&](const char* side_name, const ExecutionRecord& rec) -> bool {
+    if (require_non_empty_identity) {
+      if (rec.case_id.empty()) {
+        error = std::string(side_name) + " execution stream is missing case_id";
+        return false;
+      }
+      if (rec.input_sha256.empty()) {
+        error = std::string(side_name) + " execution stream is missing input_sha256";
+        return false;
+      }
+    }
+    if (!manifest.case_id.empty() && !rec.case_id.empty() && rec.case_id != manifest.case_id) {
+      error = std::string("CaseIdMismatch: ") + side_name + " execution stream case_id ('" +
+              rec.case_id + "') does not match manifest case_id ('" + manifest.case_id + "')";
+      return false;
+    }
+    if (!manifest.input_sha256.empty() && !rec.input_sha256.empty() &&
+        rec.input_sha256 != manifest.input_sha256) {
+      error = std::string("InputSha256Mismatch: ") + side_name +
+              " execution stream input_sha256 ('" + rec.input_sha256 +
+              "') does not match manifest input_sha256 ('" + manifest.input_sha256 + "')";
+      return false;
+    }
+    return true;
+  };
+  if (!check_side("Baseline", baseline) || !check_side("Candidate", candidate)) {
+    return false;
+  }
+  if (!baseline.case_id.empty() && !candidate.case_id.empty() &&
+      baseline.case_id != candidate.case_id) {
+    error = "CaseIdMismatch: Baseline case_id ('" + baseline.case_id +
+            "') disagrees with Candidate case_id ('" + candidate.case_id + "')";
+    return false;
+  }
+  if (!baseline.input_sha256.empty() && !candidate.input_sha256.empty() &&
+      baseline.input_sha256 != candidate.input_sha256) {
+    error = "InputSha256Mismatch: Baseline input_sha256 ('" + baseline.input_sha256 +
+            "') disagrees with Candidate input_sha256 ('" + candidate.input_sha256 + "')";
+    return false;
+  }
+  return true;
+}
+
 ReportModel VerdictEngine::Evaluate(const CaseManifest& manifest,
                                     const ExecutionRecord& baseline,
                                     const ExecutionRecord& candidate,
@@ -463,6 +512,22 @@ ReportModel VerdictEngine::Evaluate(const CaseManifest& manifest,
 
   TraceAligner aligner;
   AlignmentResult alignment = aligner.Align(baseline, candidate);
+  std::string identity_err;
+  if (!ValidateExecutionRecordsMatchManifest(manifest, baseline, candidate, identity_err, false)) {
+    UnknownSpan id_span;
+    id_span.finding_id = "UNK-ID-001";
+    id_span.side = "Joint";
+    id_span.start_pos = 1;
+    id_span.end_pos = std::max<uint64_t>(
+        1, std::max(baseline.actual_consumed_sequence.size(),
+                    candidate.actual_consumed_sequence.size()));
+    id_span.reason = UnknownReason::NoMessageIndex;
+    id_span.detail = identity_err;
+    id_span.raw_locator = "RunHeader#identity_binding";
+    alignment.unknown_intervals.push_back(std::move(id_span));
+    alignment.observed_prefix_start = 0;
+    alignment.observed_prefix_end = 0;
+  }
   model.observed_prefix_start = alignment.observed_prefix_start;
   model.observed_prefix_end = alignment.observed_prefix_end;
   model.unknown_intervals = std::move(alignment.unknown_intervals);

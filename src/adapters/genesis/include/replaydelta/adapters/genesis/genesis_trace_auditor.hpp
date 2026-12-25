@@ -37,6 +37,7 @@ enum class GenesisEndStatus {
 
 enum class GenesisAuditVerdict {
   CleanComparable,
+  TrajectoryDiverged,
   StaleWritebackViolated,
   PhysicsToleranceExceeded,
   IncompleteEvidence,
@@ -82,6 +83,7 @@ struct GenesisRunHeader {
   std::string solver_settings;
   std::string checkpoint_ref; // Required credential for LevelC_CheckpointResume
   std::optional<uint64_t> checkpoint_time_us; // Optional resume boundary timestamp for LevelC suffix traces
+  bool synthetic_checkpoint_slice{false};     // True when sliced from a t=0 run rather than native checkpoint
   std::map<std::string, GenesisMeasuredQuantity> declared_parameters;
 };
 
@@ -190,6 +192,7 @@ struct GenesisAuditReport {
   std::string case_sha256;
   std::string description;
   QualificationLevel effective_qualification_level{QualificationLevel::LevelA_ReadOnlyTraceAudit};
+  bool synthetic_checkpoint_slice{false};
   GenesisAuditVerdict verdict{GenesisAuditVerdict::CleanComparable};
   int exit_code{0};
 

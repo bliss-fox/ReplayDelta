@@ -240,13 +240,19 @@ TEST_CASE("Phase 2B: PreservingReducer vs fair-budget ddmin, anti-drift, converg
 
   auto eval_pair = [&](const SideConfig& bcfg, const SideConfig& ccfg) -> ReductionEvalFn {
     return [&, bcfg, ccfg](const std::vector<OrderCommand>& sub) -> std::optional<ReportModel> {
-      const ExecutionRecord br = run_cmds_direct(bcfg, RunSide::Baseline, sub);
-      const ExecutionRecord cr = run_cmds_direct(ccfg, RunSide::Candidate, sub);
+      ExecutionRecord br = run_cmds_direct(bcfg, RunSide::Baseline, sub);
+      ExecutionRecord cr = run_cmds_direct(ccfg, RunSide::Candidate, sub);
+      br.case_id = manifest.case_id;
+      br.input_sha256 = manifest.input_sha256;
+      cr.case_id = manifest.case_id;
+      cr.input_sha256 = manifest.input_sha256;
       return engine.Evaluate(manifest, br, cr, evaluator);
     };
   };
 
-  const ExecutionRecord orig_base = run_cmds_direct(base_cfg, RunSide::Baseline, cmds);
+  ExecutionRecord orig_base = run_cmds_direct(base_cfg, RunSide::Baseline, cmds);
+  orig_base.case_id = manifest.case_id;
+  orig_base.input_sha256 = manifest.input_sha256;
   const auto orig_rep = eval_pair(base_cfg, cand_cfg)(cmds);
   REQUIRE(orig_rep.has_value());
 

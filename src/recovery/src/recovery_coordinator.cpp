@@ -83,7 +83,7 @@ bool deserialize_command_blob(const std::string& blob,
 
 int64_t steady_now_ns() {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(
-             std::chrono::system_clock::now().time_since_epoch())
+             std::chrono::steady_clock::now().time_since_epoch())
       .count();
 }
 
@@ -143,7 +143,6 @@ bool RecoveryCoordinator::RecoverFromStore(RecoverySummary& summary, std::string
 
   fenced_recovery_required_ = true;
   adapter_.Reset();
-  dedup_cache_.clear();
 
   RecoveryMeta meta;
   if (!store_.LoadMeta(meta, error)) {
@@ -157,6 +156,12 @@ bool RecoveryCoordinator::RecoverFromStore(RecoverySummary& summary, std::string
   }
 
   if (cp.has_value()) {
+    if (cp->checkpoint_seq != meta.last_checkpoint_seq) {
+      error = "RecoveryMetaMismatch: latest checkpoint_seq (" + std::to_string(cp->checkpoint_seq) +
+              ") != recovery_meta.last_checkpoint_seq (" +
+              std::to_string(meta.last_checkpoint_seq) + ")";
+      return false;
+    }
     if (cp->schema_version != kOrderBookSnapshotSchemaVersion) {
       error = "SnapshotIncompatible: schema_version '" + cp->schema_version +
               "' != expected '" + std::string(kOrderBookSnapshotSchemaVersion) + "'";
@@ -190,6 +195,11 @@ bool RecoveryCoordinator::RecoverFromStore(RecoverySummary& summary, std::string
     restored_seq = cp->checkpoint_seq;
     last_checkpoint_seq_ = cp->checkpoint_seq;
   } else {
+    if (meta.last_checkpoint_seq != 0) {
+      error = "RecoveryMetaMismatch: checkpoints table is empty but recovery_meta.last_checkpoint_seq=" +
+              std::to_string(meta.last_checkpoint_seq);
+      return false;
+    }
     last_checkpoint_seq_ = 0;
   }
 
@@ -217,7 +227,27 @@ bool RecoveryCoordinator::RecoverFromStore(RecoverySummary& summary, std::string
 
     const RunSide replay_side =
         !stored_res.events.empty() ? stored_res.events.front().run_side : RunSide::Baseline;
-    (void)adapter_.ApplyCommand(cmd, replay_side);
+    const OrderBookStepResult replayed_res = adapter_.ApplyCommand(cmd, replay_side);
+    if (replayed_res.end_status != stored_res.end_status ||
+        replayed_res.events.size() != stored_res.events.size()) {
+      error = "RecoveryStepResultMismatch at seq=" + std::to_string(ev.seq) +
+              ": replayed status/event_count differs from stored journal result";
+      return false;
+    }
+    for (size_t k = 0; k < replayed_res.events.size(); ++k) {
+      const auto& a = replayed_res.events[k];
+      const auto& b = stored_res.events[k];
+      if (a.output_ordinal != b.output_ordinal ||
+          a.event_kind != b.event_kind ||
+          a.subject_order_id != b.subject_order_id ||
+          a.counterparty_order_id != b.counterparty_order_id ||
+          a.price_ticks != b.price_ticks ||
+          a.qty_lots != b.qty_lots) {
+        error = "RecoveryStepEventMismatch at seq=" + std::to_string(ev.seq) +
+                ", output_ordinal=" + std::to_string(k);
+        return false;
+      }
+    }
 
     const std::string replayed_digest = adapter_.ComputeBookDigest();
     if (replayed_digest != ev.book_digest) {
@@ -232,21 +262,6 @@ bool RecoveryCoordinator::RecoverFromStore(RecoverySummary& summary, std::string
     error = "RecoveryMetaMismatch: replayed seq=" + std::to_string(current_seq) +
             " != recovery_meta.last_committed_seq=" + std::to_string(meta.last_committed_seq);
     return false;
-  }
-
-  // Rebuild full dedup cache from all committed events so retries across checkpoints reuse receipts.
-  std::vector<CommittedJournalEvent> all_events;
-  if (!store_.LoadAllEvents(all_events, error)) {
-    return false;
-  }
-  for (const auto& ev : all_events) {
-    OrderBookStepResult stored_res;
-    if (!deserialize_step_result(ev.result_blob, stored_res, error)) {
-      return false;
-    }
-    dedup_cache_.emplace(
-        ev.request_key,
-        CachedReceipt{ev.seq, ev.payload_hash, std::move(stored_res), ev.book_digest});
   }
 
   last_committed_seq_ = current_seq;
@@ -363,6 +378,17 @@ SubmitOutcome RecoveryCoordinator::SubmitCommand(const std::string& request_key,
 
   // Mutate in-memory order book; from this point on, any commit failure MUST fence and rebuild.
   OrderBookStepResult step_res = adapter_.ApplyCommand(exec_cmd, run_side);
+  if (step_res.end_status == replaydelta::core::CommandEndStatus::Aborted) {
+    store_.Rollback();
+    fenced_recovery_required_ = true;
+    out.status = SubmitStatus::StoreError;
+    out.step_result = std::move(step_res);
+    out.error_message =
+        "CommandAborted: adapter aborted command execution (" +
+        out.step_result.diagnostic +
+        "); journal transaction rolled back and fenced until RecoverFromStore completes";
+    return out;
+  }
   const std::string book_digest = adapter_.ComputeBookDigest();
 
   CommittedJournalEvent journal_ev;
@@ -388,7 +414,6 @@ SubmitOutcome RecoveryCoordinator::SubmitCommand(const std::string& request_key,
 
   if (!committed) {
     store_.Rollback();
-    dedup_cache_.clear();
     fenced_recovery_required_ = true;
     out.status = SubmitStatus::CommitFailedRetryable;
     out.error_message = "CommitFailedRetryable: " + err + " (fenced until RecoverFromStore completes)";
@@ -396,9 +421,6 @@ SubmitOutcome RecoveryCoordinator::SubmitCommand(const std::string& request_key,
   }
 
   last_committed_seq_ = next_seq;
-  dedup_cache_.emplace(
-      request_key,
-      CachedReceipt{next_seq, payload_hash, step_res, book_digest});
 
   if (hooks.after_commit_before_receipt_hook) {
     hooks.after_commit_before_receipt_hook();
@@ -476,7 +498,7 @@ bool RecoveryCoordinator::ExportCommittedExecutionRecord(
   out_record.effective_config = effective_config;
   out_record.mcap_read_ok = true;
   out_record.has_clean_eof_summary = true;
-  out_record.repeatability_status = replaydelta::core::RepeatabilityStatus::Passed;
+  out_record.repeatability_status = replaydelta::core::RepeatabilityStatus::NotChecked;
 
   uint64_t last_pos = 0;
   for (const auto& ev : all_events) {

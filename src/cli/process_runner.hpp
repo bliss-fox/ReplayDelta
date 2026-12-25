@@ -1,5 +1,7 @@
 #pragma once
 
+#include "replaydelta/core/util/utf8_path.hpp"
+
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -8,6 +10,9 @@
 
 namespace replaydelta::cli {
 
+using replaydelta::core::PathFromUtf8;
+using replaydelta::core::PathToUtf8;
+
 struct ProcessRunResult {
   bool launched{false};
   int exit_code{-1};
@@ -15,9 +20,6 @@ struct ProcessRunResult {
 };
 
 void InitializeUtf8Console();
-
-std::filesystem::path PathFromUtf8(std::string_view utf8);
-std::string PathToUtf8(const std::filesystem::path& path);
 
 std::vector<std::string> GetCommandLineArgsUtf8(int argc, char** argv);
 

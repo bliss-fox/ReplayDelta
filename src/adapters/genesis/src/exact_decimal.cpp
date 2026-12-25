@@ -278,8 +278,11 @@ struct ParsedBigDecimal {
   size_t scale{0};
 };
 
+constexpr size_t kMaxBigDecimalDigits = 1024;
+constexpr size_t kMaxBigDecimalScale = 1024;
+
 std::optional<ParsedBigDecimal> parse_big_decimal(std::string_view text) {
-  if (text.empty()) {
+  if (text.empty() || text.size() > (kMaxBigDecimalDigits + 3)) {
     return std::nullopt;
   }
   size_t i = 0;
@@ -318,6 +321,10 @@ std::optional<ParsedBigDecimal> parse_big_decimal(std::string_view text) {
                                    : text.substr(dot_pos + 1);
   while (!frac_part.empty() && frac_part.back() == '0') {
     frac_part.remove_suffix(1);
+  }
+  if (int_part.size() + frac_part.size() > kMaxBigDecimalDigits ||
+      frac_part.size() > kMaxBigDecimalScale) {
+    return std::nullopt;
   }
   std::string all;
   all.reserve(int_part.size() + frac_part.size());

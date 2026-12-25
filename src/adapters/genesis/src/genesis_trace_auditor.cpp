@@ -2,6 +2,7 @@
 
 #include "replaydelta/adapters/genesis/exact_decimal.hpp"
 #include "replaydelta/core/util/sha256.hpp"
+#include "replaydelta/core/util/utf8_path.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -19,8 +20,29 @@ using ScopeKey = std::tuple<std::string, std::string, uint64_t>;
 using Causal4DKey = std::tuple<std::string, std::string, uint64_t, uint64_t>;
 
 std::string path_filename_utf8(const std::filesystem::path& p) {
-  const auto u8 = p.filename().u8string();
-  return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+  return replaydelta::core::PathFilenameUtf8(p);
+}
+
+bool require_strict_uint64(const nlohmann::json& obj,
+                           const char* key,
+                           uint64_t& out,
+                           std::string& error) {
+  auto it = obj.find(key);
+  if (it == obj.end() || !it->is_number_integer() || it->is_boolean()) {
+    error = std::string("Field '") + key + "' must be a non-negative integer";
+    return false;
+  }
+  if (it->is_number_unsigned()) {
+    out = it->get<uint64_t>();
+    return true;
+  }
+  const int64_t sv = it->get<int64_t>();
+  if (sv < 0) {
+    error = std::string("Field '") + key + "' must not be negative (" + std::to_string(sv) + ")";
+    return false;
+  }
+  out = static_cast<uint64_t>(sv);
+  return true;
 }
 
 std::string format_causal_key(const GenesisCausalKey& k) {
@@ -50,6 +72,7 @@ struct SideAuditOutcome {
   std::map<std::string, GenesisTraceEvent> final_metrics; // metric_name -> latest sample
   std::map<uint64_t, SideStepSnapshot> step_snapshots;
   std::vector<GenesisTraceEvent> all_metric_events; // every PhysicsMetricSample in arrival order
+  std::vector<std::string> duplicate_step_metric_errors;
   std::vector<GenesisFinding> findings;
 };
 
@@ -169,6 +192,11 @@ SideAuditOutcome audit_single_side_trace(const std::string& side_label,
         if (snap.locator.empty()) {
           snap.locator = ev.raw_locator;
         }
+        if (snap.metrics.find(ev.metric_name) != snap.metrics.end()) {
+          out.duplicate_step_metric_errors.push_back(
+              "DuplicateMetricSampleConflict: metric '" + ev.metric_name + "' emitted more than once "
+              "at step_pos=" + std::to_string(ev.step_pos) + " on " + side_label);
+        }
         snap.metrics[ev.metric_name] = ev;
         if (!ev.target_value.empty() || !ev.tolerance_abs.empty()) {
           out.final_metrics[ev.metric_name] = ev;
@@ -251,6 +279,7 @@ std::string_view to_string(GenesisEndStatus v) {
 std::string_view to_string(GenesisAuditVerdict v) {
   switch (v) {
     case GenesisAuditVerdict::CleanComparable: return "CleanComparable";
+    case GenesisAuditVerdict::TrajectoryDiverged: return "TrajectoryDiverged";
     case GenesisAuditVerdict::StaleWritebackViolated: return "StaleWritebackViolated";
     case GenesisAuditVerdict::PhysicsToleranceExceeded: return "PhysicsToleranceExceeded";
     case GenesisAuditVerdict::IncompleteEvidence: return "IncompleteEvidence";
@@ -289,6 +318,7 @@ int genesis_verdict_exit_code(GenesisAuditVerdict v) {
   switch (v) {
     case GenesisAuditVerdict::CleanComparable: return 0;
     case GenesisAuditVerdict::PreflightError: return 2;
+    case GenesisAuditVerdict::TrajectoryDiverged: return 10;
     case GenesisAuditVerdict::IncompleteEvidence: return 12;
     case GenesisAuditVerdict::StaleWritebackViolated: return 14;
     case GenesisAuditVerdict::PhysicsToleranceExceeded: return 14;
@@ -345,8 +375,8 @@ bool GenesisTraceAuditor::LoadCase(const std::filesystem::path& case_json_path,
 
   out_case.case_sha256 = replaydelta::core::sha256_hex(raw);
   const auto base_dir = case_json_path.parent_path();
-  out_case.resolved_baseline_path = base_dir / out_case.baseline_trace_path;
-  out_case.resolved_candidate_path = base_dir / out_case.candidate_trace_path;
+  out_case.resolved_baseline_path = base_dir / replaydelta::core::PathFromUtf8(out_case.baseline_trace_path);
+  out_case.resolved_candidate_path = base_dir / replaydelta::core::PathFromUtf8(out_case.candidate_trace_path);
   return true;
 }
 
@@ -355,7 +385,7 @@ bool GenesisTraceAuditor::LoadTraceJsonl(const std::filesystem::path& trace_path
                                          std::string& error) {
   std::ifstream ifs(trace_path, std::ios::binary);
   if (!ifs.is_open()) {
-    error = "Failed to open Genesis trace JSONL: " + trace_path.string();
+    error = "Failed to open Genesis trace JSONL: " + replaydelta::core::PathToUtf8(trace_path);
     return false;
   }
   std::ostringstream ss;
@@ -366,16 +396,31 @@ bool GenesisTraceAuditor::LoadTraceJsonl(const std::filesystem::path& trace_path
   out_trace.trace_sha256 = replaydelta::core::sha256_hex(content);
 
   const std::string fname = path_filename_utf8(trace_path);
-  std::istringstream lines(content);
-  std::string line;
-  size_t line_no = 0;
+  std::vector<std::string> all_lines;
+  {
+    std::istringstream lines(content);
+    std::string l;
+    while (std::getline(lines, l)) {
+      if (!l.empty() && l.back() == '\r') {
+        l.pop_back();
+      }
+      all_lines.push_back(std::move(l));
+    }
+  }
+  auto has_non_empty_after = [&all_lines](size_t idx) -> bool {
+    for (size_t k = idx + 1; k < all_lines.size(); ++k) {
+      if (!all_lines[k].empty()) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   bool got_header = false;
 
-  while (std::getline(lines, line)) {
-    ++line_no;
-    if (!line.empty() && line.back() == '\r') {
-      line.pop_back();
-    }
+  for (size_t i = 0; i < all_lines.size(); ++i) {
+    const size_t line_no = i + 1;
+    const std::string& line = all_lines[i];
     if (line.empty()) {
       continue;
     }
@@ -383,10 +428,20 @@ bool GenesisTraceAuditor::LoadTraceJsonl(const std::filesystem::path& trace_path
     nlohmann::json j;
     try {
       j = nlohmann::json::parse(line);
-    } catch (const std::exception&) {
-      // Truncated/corrupt tail line is preserved as MissingEvidenceUnknownSpan instead of silent drop.
-      out_trace.has_truncated_tail = true;
-      break;
+    } catch (const std::exception& ex) {
+      if (!has_non_empty_after(i)) {
+        if (!got_header) {
+          error = "Truncated Genesis trace without RunHeader at line " + std::to_string(line_no) +
+                  ": " + ex.what();
+          return false;
+        }
+        // Truncated/corrupt tail line is preserved as MissingEvidenceUnknownSpan instead of silent drop.
+        out_trace.has_truncated_tail = true;
+        break;
+      }
+      error = "Corrupted JSON line in middle of Genesis trace at line " + std::to_string(line_no) +
+              ": " + ex.what();
+      return false;
     }
 
     if (!j.is_object() || !j.contains("record_type") || !j["record_type"].is_string()) {
@@ -397,6 +452,10 @@ bool GenesisTraceAuditor::LoadTraceJsonl(const std::filesystem::path& trace_path
     const std::string rtype = j["record_type"].get<std::string>();
     try {
       if (rtype == "RunHeader") {
+        if (got_header) {
+          error = "Duplicate RunHeader at Genesis trace line " + std::to_string(line_no);
+          return false;
+        }
         out_trace.header.schema_version = j.at("schema_version").get<std::string>();
         if (out_trace.header.schema_version != kGenesisTraceSchemaVersion) {
           error = "Unsupported Genesis trace schema_version: " + out_trace.header.schema_version;
@@ -415,14 +474,21 @@ bool GenesisTraceAuditor::LoadTraceJsonl(const std::filesystem::path& trace_path
         out_trace.header.solver_settings = j.value("solver_settings", std::string{});
         out_trace.header.checkpoint_ref = j.value("checkpoint_ref", std::string{});
         if (j.contains("checkpoint_time_us") && !j["checkpoint_time_us"].is_null()) {
-          out_trace.header.checkpoint_time_us = j.at("checkpoint_time_us").get<uint64_t>();
+          uint64_t cp_us = 0;
+          if (!require_strict_uint64(j, "checkpoint_time_us", cp_us, error)) {
+            error += " at line " + std::to_string(line_no);
+            return false;
+          }
+          out_trace.header.checkpoint_time_us = cp_us;
         }
+        out_trace.header.synthetic_checkpoint_slice =
+            j.value("synthetic_checkpoint_slice", false);
         if (j.contains("declared_parameters") && j["declared_parameters"].is_object()) {
           for (const auto& [pname, qj] : j["declared_parameters"].items()) {
             GenesisMeasuredQuantity mq;
             mq.value = qj.at("value").get<std::string>();
             mq.unit = qj.at("unit").get<std::string>();
-            if (!ExactDecimal::Parse(mq.value).has_value()) {
+            if (!ExactDecimal::DecimalNormalize(mq.value).has_value()) {
               error = "Non-decimal value for Genesis parameter '" + pname + "': " + mq.value;
               return false;
             }
@@ -432,15 +498,26 @@ bool GenesisTraceAuditor::LoadTraceJsonl(const std::filesystem::path& trace_path
         got_header = true;
       } else if (rtype == "TraceEvent") {
         GenesisTraceEvent ev;
-        ev.step_pos = j.at("step_pos").get<uint64_t>();
+        if (!require_strict_uint64(j, "step_pos", ev.step_pos, error)) {
+          error += " at line " + std::to_string(line_no);
+          return false;
+        }
         if (j.contains("time_us") && !j["time_us"].is_null()) {
-          ev.time_us = j.at("time_us").get<uint64_t>();
+          uint64_t t_us = 0;
+          if (!require_strict_uint64(j, "time_us", t_us, error)) {
+            error += " at line " + std::to_string(line_no);
+            return false;
+          }
+          ev.time_us = t_us;
         }
         const auto& ck = j.at("causal_key");
         ev.causal_key.session_id = ck.at("session_id").get<std::string>();
         ev.causal_key.run_id = ck.at("run_id").get<std::string>();
-        ev.causal_key.revision = ck.at("revision").get<uint64_t>();
-        ev.causal_key.generation = ck.at("generation").get<uint64_t>();
+        if (!require_strict_uint64(ck, "revision", ev.causal_key.revision, error) ||
+            !require_strict_uint64(ck, "generation", ev.causal_key.generation, error)) {
+          error += " at line " + std::to_string(line_no);
+          return false;
+        }
 
         const auto ek = parse_genesis_event_kind(j.at("event_kind").get<std::string>());
         if (!ek.has_value()) {
@@ -503,12 +580,16 @@ bool GenesisTraceAuditor::AuditJointControlExperiment(const GenesisAuditCase& au
   // Effective qualification level NEVER exceeds the lower of the two runs (strict separation!).
   out_report.effective_qualification_level = min_qualification(
       baseline.header.qualification_level, candidate.header.qualification_level);
+  out_report.synthetic_checkpoint_slice =
+      (baseline.header.synthetic_checkpoint_slice || candidate.header.synthetic_checkpoint_slice);
 
   out_report.authority_boundary_note =
       "三方权责与资质边界声明：本报告有效验证资质为 " +
       std::string(to_string(out_report.effective_qualification_level)) +
-      "（只读轨迹审计绝不自动升格为完整重跑或断点续跑保证）；"
-      "物理模型、单位与容差定义及物理达标签署权严格归属 Genesis，"
+      (out_report.synthetic_checkpoint_slice
+           ? "（注意：本报告源自 t=0 轨迹的合成断点切片演示，非原生断点续跑证据，禁止打包为正式 LevelC 证据包）"
+           : "（只读轨迹审计绝不自动升格为完整重跑或断点续跑保证）") +
+      "；物理模型、单位与容差定义及物理达标签署权严格归属 Genesis，"
       "ReplayDelta 仅核对条件冻结、四维因果顺序、缺证区间与声明容差下的精确数值差。";
 
   // 1. Check QualificationLevel requirement and credentials strictly (no silent downgrade/upgrade).
@@ -739,11 +820,25 @@ bool GenesisTraceAuditor::AuditJointControlExperiment(const GenesisAuditCase& au
   }
 
   // 4. Exact metric comparison across the UNION of both sides' metrics (never skip missing metrics!).
+  if (!b_side.duplicate_step_metric_errors.empty()) {
+    preflight_error = b_side.duplicate_step_metric_errors.front();
+    out_report.verdict = GenesisAuditVerdict::PreflightError;
+    out_report.exit_code = genesis_verdict_exit_code(out_report.verdict);
+    return false;
+  }
+  if (!c_side.duplicate_step_metric_errors.empty()) {
+    preflight_error = c_side.duplicate_step_metric_errors.front();
+    out_report.verdict = GenesisAuditVerdict::PreflightError;
+    out_report.exit_code = genesis_verdict_exit_code(out_report.verdict);
+    return false;
+  }
+
   std::set<std::string> all_metric_names;
   for (const auto& [mname, _] : b_side.final_metrics) all_metric_names.insert(mname);
   for (const auto& [mname, _] : c_side.final_metrics) all_metric_names.insert(mname);
 
   bool any_tolerance_exceeded = false;
+  const bool enforce_baseline_tol = audit_case.expected_varied_parameter.empty();
   size_t missing_metric_count = 0;
   for (const auto& mname : all_metric_names) {
     const auto bit = b_side.final_metrics.find(mname);
@@ -771,13 +866,6 @@ bool GenesisTraceAuditor::AuditJointControlExperiment(const GenesisAuditCase& au
       out_report.exit_code = genesis_verdict_exit_code(out_report.verdict);
       return false;
     }
-    if (b_ev.tolerance_abs != c_ev.tolerance_abs || b_ev.target_value != c_ev.target_value) {
-      preflight_error = "GenesisToleranceMismatch for metric '" + mname +
-                        "': target or tolerance_abs differs between Baseline and Candidate";
-      out_report.verdict = GenesisAuditVerdict::PreflightError;
-      out_report.exit_code = genesis_verdict_exit_code(out_report.verdict);
-      return false;
-    }
     if (b_ev.tolerance_abs.empty() || b_ev.target_value.empty() ||
         c_ev.tolerance_abs.empty() || c_ev.target_value.empty()) {
       preflight_error = "Incomplete target_value or tolerance_abs on Genesis metric '" + mname + "'";
@@ -789,9 +877,19 @@ bool GenesisTraceAuditor::AuditJointControlExperiment(const GenesisAuditCase& au
     const auto c_val = ExactDecimal::DecimalNormalize(c_ev.metric_value);
     const auto target = ExactDecimal::DecimalNormalize(b_ev.target_value);
     const auto tol = ExactDecimal::DecimalNormalize(b_ev.tolerance_abs);
+    const auto c_target = ExactDecimal::DecimalNormalize(c_ev.target_value);
+    const auto c_tol = ExactDecimal::DecimalNormalize(c_ev.tolerance_abs);
     if (!b_val.has_value() || !c_val.has_value() || !target.has_value() || !tol.has_value() ||
-        (!tol->empty() && tol->front() == '-')) {
+        !c_target.has_value() || !c_tol.has_value() ||
+        (!tol->empty() && tol->front() == '-') || (!c_tol->empty() && c_tol->front() == '-')) {
       preflight_error = "Invalid exact decimal value/target/tolerance on metric '" + mname + "'";
+      out_report.verdict = GenesisAuditVerdict::PreflightError;
+      out_report.exit_code = genesis_verdict_exit_code(out_report.verdict);
+      return false;
+    }
+    if (*target != *c_target || *tol != *c_tol) {
+      preflight_error = "GenesisToleranceMismatch for metric '" + mname +
+                        "': target or tolerance_abs differs between Baseline and Candidate";
       out_report.verdict = GenesisAuditVerdict::PreflightError;
       out_report.exit_code = genesis_verdict_exit_code(out_report.verdict);
       return false;
@@ -832,6 +930,19 @@ bool GenesisTraceAuditor::AuditJointControlExperiment(const GenesisAuditCase& au
     mc.candidate_within_tolerance = c_ok;
     out_report.metric_comparisons.push_back(std::move(mc));
 
+    if (!b_ok && enforce_baseline_tol) {
+      any_tolerance_exceeded = true;
+      GenesisFinding f;
+      f.finding_id = "GEN-TOL-" + std::to_string(out_report.findings.size() + 1);
+      f.side = "Baseline";
+      f.category = "PhysicsToleranceExceeded";
+      f.causal_key = b_ev.causal_key;
+      f.step_pos = b_ev.step_pos;
+      f.message = "Baseline metric '" + mname + "' abs error " + *b_err + " " + b_ev.metric_unit +
+                  " exceeds Genesis tolerance " + *tol + " " + b_ev.metric_unit;
+      f.raw_locator = b_ev.raw_locator;
+      out_report.findings.push_back(std::move(f));
+    }
     if (!c_ok) {
       any_tolerance_exceeded = true;
       GenesisFinding f;
@@ -847,7 +958,13 @@ bool GenesisTraceAuditor::AuditJointControlExperiment(const GenesisAuditCase& au
     }
   }
 
-  // 4.2 Validate EVERY PhysicsMetricSample across both sides (never mask untimed/same-step breaches or invalid decimals!).
+  // 4.2 Validate EVERY PhysicsMetricSample across BOTH sides symmetrically (never mask Baseline/untimed/same-step breaches or relaxed tolerances!).
+  struct TolSpecRef {
+    std::string unit;
+    std::string target_norm;
+    std::string tol_norm;
+  };
+  std::map<std::string, TolSpecRef> metric_tol_refs;
   std::set<std::string> already_reported_tol_locators;
   for (const auto& f : out_report.findings) {
     if (f.category == "PhysicsToleranceExceeded") {
@@ -857,7 +974,7 @@ bool GenesisTraceAuditor::AuditJointControlExperiment(const GenesisAuditCase& au
   }
   auto validate_all_side_metrics = [&](const std::string& side_label,
                                        const std::vector<GenesisTraceEvent>& events,
-                                       bool check_candidate_tol) -> bool {
+                                       bool check_side_tol) -> bool {
     for (const auto& ev : events) {
       const auto norm_val = ExactDecimal::DecimalNormalize(ev.metric_value);
       if (!norm_val.has_value()) {
@@ -880,7 +997,22 @@ bool GenesisTraceAuditor::AuditJointControlExperiment(const GenesisAuditCase& au
                             ev.metric_name + "' (" + side_label + ")";
           return false;
         }
-        if (check_candidate_tol) {
+        auto ref_it = metric_tol_refs.find(ev.metric_name);
+        if (ref_it == metric_tol_refs.end()) {
+          metric_tol_refs.emplace(ev.metric_name, TolSpecRef{ev.metric_unit, *tv, *tolv});
+        } else {
+          if (ref_it->second.unit != ev.metric_unit) {
+            preflight_error = "PhysicalUnitMismatch for metric '" + ev.metric_name + "'";
+            return false;
+          }
+          if (ref_it->second.target_norm != *tv || ref_it->second.tol_norm != *tolv) {
+            preflight_error = "GenesisToleranceMismatch for metric '" + ev.metric_name +
+                              "' at step_pos=" + std::to_string(ev.step_pos) +
+                              " (" + side_label + "): inconsistent target_value or tolerance_abs";
+            return false;
+          }
+        }
+        if (check_side_tol) {
           const auto err_abs = ExactDecimal::DecimalAbsDiff(*norm_val, *tv);
           const auto cmp_tol = err_abs.has_value() ? ExactDecimal::DecimalCompare(*err_abs, *tolv) : std::nullopt;
           if (!cmp_tol.has_value()) {
@@ -915,7 +1047,7 @@ bool GenesisTraceAuditor::AuditJointControlExperiment(const GenesisAuditCase& au
     }
     return true;
   };
-  if (!validate_all_side_metrics("Baseline", b_side.all_metric_events, false) ||
+  if (!validate_all_side_metrics("Baseline", b_side.all_metric_events, enforce_baseline_tol) ||
       !validate_all_side_metrics("Candidate", c_side.all_metric_events, true)) {
     out_report.verdict = GenesisAuditVerdict::PreflightError;
     out_report.exit_code = genesis_verdict_exit_code(out_report.verdict);
@@ -1190,28 +1322,63 @@ bool GenesisTraceAuditor::AuditJointControlExperiment(const GenesisAuditCase& au
 
           if (b_has_tol) {
             if (bev.target_value.empty() || bev.tolerance_abs.empty() ||
-                bev.target_value != cev.target_value || bev.tolerance_abs != cev.tolerance_abs) {
+                cev.target_value.empty() || cev.tolerance_abs.empty()) {
               preflight_error = "GenesisToleranceMismatch for trajectory metric '" + mname +
                                 "' at step_pos=" + std::to_string(cs.step_pos);
               out_report.verdict = GenesisAuditVerdict::PreflightError;
               out_report.exit_code = genesis_verdict_exit_code(out_report.verdict);
               return false;
             }
+            const auto btv = ExactDecimal::DecimalNormalize(bev.target_value);
+            const auto btolv = ExactDecimal::DecimalNormalize(bev.tolerance_abs);
             const auto tv = ExactDecimal::DecimalNormalize(cev.target_value);
             const auto tolv = ExactDecimal::DecimalNormalize(cev.tolerance_abs);
-            if (!tv.has_value() || !tolv.has_value() || (!tolv->empty() && tolv->front() == '-')) {
+            if (!btv.has_value() || !btolv.has_value() || !tv.has_value() || !tolv.has_value() ||
+                (!btolv->empty() && btolv->front() == '-') || (!tolv->empty() && tolv->front() == '-')) {
               preflight_error = "Invalid tolerance decimal on trajectory metric '" + mname + "'";
               out_report.verdict = GenesisAuditVerdict::PreflightError;
               out_report.exit_code = genesis_verdict_exit_code(out_report.verdict);
               return false;
             }
+            if (*btv != *tv || *btolv != *tolv) {
+              preflight_error = "GenesisToleranceMismatch for trajectory metric '" + mname +
+                                "' at step_pos=" + std::to_string(cs.step_pos);
+              out_report.verdict = GenesisAuditVerdict::PreflightError;
+              out_report.exit_code = genesis_verdict_exit_code(out_report.verdict);
+              return false;
+            }
+            const auto berr = ExactDecimal::DecimalAbsDiff(*bv, *tv);
+            const auto bcmp = berr.has_value() ? ExactDecimal::DecimalCompare(*berr, *tolv) : std::nullopt;
             const auto cerr = ExactDecimal::DecimalAbsDiff(*cv, *tv);
             const auto ccmp = cerr.has_value() ? ExactDecimal::DecimalCompare(*cerr, *tolv) : std::nullopt;
-            if (!ccmp.has_value()) {
+            if (!bcmp.has_value() || !ccmp.has_value()) {
               preflight_error = "Decimal comparison failed on trajectory metric '" + mname + "'";
               out_report.verdict = GenesisAuditVerdict::PreflightError;
               out_report.exit_code = genesis_verdict_exit_code(out_report.verdict);
               return false;
+            }
+            if (*bcmp > 0 && enforce_baseline_tol) {
+              any_tolerance_exceeded = true;
+              const std::string dedup_key =
+                  "Baseline|" + std::to_string(bev.step_pos) + "|" + mname + "|" + bev.raw_locator;
+              const std::string legacy_key =
+                  "Baseline|" + std::to_string(bev.step_pos) + "|" + bev.raw_locator;
+              if (already_reported_tol_locators.count(legacy_key) == 0 &&
+                  already_reported_tol_locators.insert(dedup_key).second) {
+                GenesisFinding f;
+                f.finding_id = "GEN-STEP-TOL-" + std::to_string(out_report.findings.size() + 1);
+                f.side = "Baseline";
+                f.category = "PhysicsToleranceExceeded";
+                f.causal_key = bev.causal_key;
+                f.step_pos = bev.step_pos;
+                f.message = "Baseline mid-trajectory metric '" + mname + "' at step_pos=" +
+                            std::to_string(bev.step_pos) +
+                            (bev.time_us.has_value() ? (" (time_us=" + std::to_string(*bev.time_us) + ")") : "") +
+                            " abs error " + *berr + " " + bev.metric_unit +
+                            " exceeds Genesis tolerance " + *tolv + " " + bev.metric_unit;
+                f.raw_locator = bev.raw_locator;
+                out_report.findings.push_back(std::move(f));
+              }
             }
             if (*ccmp > 0) {
               any_tolerance_exceeded = true;
@@ -1302,11 +1469,33 @@ bool GenesisTraceAuditor::AuditJointControlExperiment(const GenesisAuditCase& au
           f.raw_locator = fd.candidate_locator;
           out_report.findings.push_back(std::move(f));
         }
+      } else if (audit_case.expected_varied_parameter.empty() &&
+                 out_report.actual_varied_parameters.empty() &&
+                 ts.divergent_step_count > 0 && ts.first_divergent_step.has_value()) {
+        const auto& fd = *ts.first_divergent_step;
+        GenesisFinding f;
+        f.finding_id = "GEN-TRAJ-DIV-" + std::to_string(out_report.findings.size() + 1);
+        f.side = "Candidate";
+        f.category = "TrajectoryDiverged";
+        f.step_pos = fd.step_pos;
+        f.message = "Fixed-parameter trajectory diverged with zero declared parameter changes at step_pos=" +
+                    std::to_string(fd.step_pos) +
+                    (fd.time_us.has_value() ? (" (time_us=" + std::to_string(*fd.time_us) + ")") : "") +
+                    " on '" + fd.metric_name + "': Baseline=" + fd.baseline_value +
+                    " vs Candidate=" + fd.candidate_value + " (delta=" +
+                    fd.delta_candidate_minus_baseline + " " + fd.unit + ")";
+        f.raw_locator = fd.candidate_locator;
+        out_report.findings.push_back(std::move(f));
       }
     }
   }
 
   // 5. Synthesize final verdict strictly respecting non-masking precedence.
+  const bool has_fixed_param_trajectory_divergence =
+      (!out_report.trajectory_summary.has_checkpoint_boundary &&
+       audit_case.expected_varied_parameter.empty() &&
+       out_report.actual_varied_parameters.empty() &&
+       out_report.trajectory_summary.divergent_step_count > 0);
   const bool has_stale_writeback =
       (b_side.stale_writeback_violations > 0 || c_side.stale_writeback_violations > 0);
   const bool has_missing_evidence =
@@ -1357,7 +1546,12 @@ bool GenesisTraceAuditor::AuditJointControlExperiment(const GenesisAuditCase& au
   } else if (any_tolerance_exceeded) {
     out_report.verdict = GenesisAuditVerdict::PhysicsToleranceExceeded;
     out_report.recommended_next_experiment =
-        "候选轨迹存在超出 Genesis 声明容差的指标，请交由 Genesis 侧物理模型复核并确认是否调整设计。";
+        "轨迹存在超出 Genesis 声明容差的指标，请交由 Genesis 侧物理模型复核并确认是否调整设计。";
+  } else if (has_fixed_param_trajectory_divergence) {
+    out_report.verdict = GenesisAuditVerdict::TrajectoryDiverged;
+    out_report.recommended_next_experiment =
+        "全部声明参数与固定条件完全一致，但多步物理轨迹发生可观测偏离；"
+        "请沿 first_divergent_step 定位求解器数值变化或未声明的隐式状态差异。";
   } else {
     out_report.verdict = GenesisAuditVerdict::CleanComparable;
     out_report.recommended_next_experiment =
@@ -1438,6 +1632,7 @@ std::string GenesisTraceAuditor::SerializeReportJson(const GenesisAuditReport& r
       {"case_sha256", report.case_sha256},
       {"description", report.description},
       {"effective_qualification_level", std::string(to_string(report.effective_qualification_level))},
+      {"synthetic_checkpoint_slice", report.synthetic_checkpoint_slice},
       {"verdict", std::string(to_string(report.verdict))},
       {"exit_code", report.exit_code},
       {"baseline_build_id", report.baseline_build_id},

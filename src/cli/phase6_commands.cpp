@@ -172,6 +172,7 @@ int handle_genesis_pipeline(const std::vector<std::string>& args) {
   std::optional<std::string> signoff_decision;
   std::string signoff_note;
   std::string signoff_ts = "1970-01-01T00:00:00Z";
+  bool allow_nonclean_signoff = false;
 
   for (size_t i = 2; i < args.size(); ++i) {
     if (args[i] == "--world" && i + 1 < args.size()) {
@@ -205,6 +206,10 @@ int handle_genesis_pipeline(const std::vector<std::string>& args) {
       imp_opts.requested_level = *ql;
     } else if (args[i] == "--include-snapshots") {
       imp_opts.include_snapshots = true;
+    } else if (args[i] == "--allow-synthetic-checkpoint-slice") {
+      imp_opts.allow_synthetic_checkpoint_slice = true;
+    } else if (args[i] == "--allow-nonclean-signoff") {
+      allow_nonclean_signoff = true;
     } else if (args[i] == "--checkpoint-ref" && i + 1 < args.size()) {
       imp_opts.checkpoint_ref = args[++i];
     } else if (args[i] == "--checkpoint-time-us" && i + 1 < args.size()) {
@@ -345,10 +350,23 @@ int handle_genesis_pipeline(const std::vector<std::string>& args) {
 
   // Stage 3: bundle-pack (+ optional advise & human signoff)
   ConditionSnapshot cond;
-  cond.initial_state = b_trace.header.initial_state_id;
+  cond.initial_state =
+      (b_trace.header.initial_state_id == c_trace.header.initial_state_id)
+          ? b_trace.header.initial_state_id
+          : ("B:" + b_trace.header.initial_state_id + "|C:" + c_trace.header.initial_state_id);
   cond.rule_version = "genesis.4d.v1";
   cond.read_order = "step_pos";
-  cond.physical_tolerance = "genesis_declared";
+  if (audit_report.metric_comparisons.empty()) {
+    cond.physical_tolerance = "none_declared";
+  } else {
+    std::ostringstream tol_ss;
+    for (size_t i = 0; i < audit_report.metric_comparisons.size(); ++i) {
+      if (i > 0) tol_ss << ";";
+      const auto& mc = audit_report.metric_comparisons[i];
+      tol_ss << mc.metric_name << ":" << mc.genesis_tolerance_abs << mc.unit;
+    }
+    cond.physical_tolerance = tol_ss.str();
+  }
   cond.baseline_build_id = audit_report.baseline_build_id;
   cond.candidate_build_id = audit_report.candidate_build_id;
 
@@ -375,10 +393,24 @@ int handle_genesis_pipeline(const std::vector<std::string>& args) {
       std::cerr << "Invalid --signoff-decision: " << *signoff_decision << "\n";
       return 2;
     }
+    if (*dec == SignoffStatus::Approved &&
+        audit_report.verdict != GenesisAuditVerdict::CleanComparable &&
+        !allow_nonclean_signoff) {
+      std::cerr << "genesis-pipeline signoff rejected: refusing Approved signoff on non-CleanComparable "
+                   "audit verdict '" << to_string(audit_report.verdict)
+                << "' (exit=" << audit_report.exit_code
+                << "); pass --allow-nonclean-signoff to override explicitly\n";
+      return 2;
+    }
+    BundleVerificationResult sign_vr;
     if (!EvidenceBundleManager::RecordHumanSignoff(
             bundle, *signoff_signer_kind, *signoff_signer_id, *dec,
-            signoff_note, signoff_ts, std::nullopt, err)) {
+            signoff_note, signoff_ts, std::nullopt, err, &sign_vr)) {
       std::cerr << "genesis-pipeline signoff rejected: " << err << "\n";
+      if (sign_vr.status == BundleValidityStatus::TamperedEvidence ||
+          sign_vr.status == BundleValidityStatus::StaleInvalidatedForNewCondition) {
+        return sign_vr.exit_code;
+      }
       return 2;
     }
   }

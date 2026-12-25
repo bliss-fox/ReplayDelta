@@ -1,10 +1,12 @@
 #include "replaydelta/protocols/tracedesk/tracedesk_exporter.hpp"
 
 #include "replaydelta/core/util/sha256.hpp"
+#include "replaydelta/core/util/utf8_path.hpp"
 
 #include <nlohmann/json.hpp>
 
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <system_error>
 
@@ -88,15 +90,14 @@ bool read_bytes(const std::filesystem::path& p, std::string& out, std::string& e
 }
 
 std::string path_filename_utf8(const std::filesystem::path& p) {
-  const auto u8 = p.filename().u8string();
-  return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+  return replaydelta::core::PathFilenameUtf8(p);
 }
 
 bool is_flat_relative_filename(const std::string& rel) {
   if (rel.empty()) {
     return false;
   }
-  const std::filesystem::path p(rel);
+  const std::filesystem::path p = replaydelta::core::PathFromUtf8(rel);
   if (p.is_absolute() || p.has_parent_path()) {
     return false;
   }
@@ -117,7 +118,7 @@ bool validate_case_asset_ref(const std::string& orig_ref,
     error = "Case asset path must not be empty";
     return false;
   }
-  const std::filesystem::path rel_p(orig_ref);
+  const std::filesystem::path rel_p = replaydelta::core::PathFromUtf8(orig_ref);
   if (rel_p.is_absolute() || rel_p.has_root_name() || rel_p.has_root_directory()) {
     error = "Case asset path must be relative (refusing absolute local path in portable package): " + orig_ref;
     return false;
@@ -134,7 +135,8 @@ bool validate_case_asset_ref(const std::string& orig_ref,
   }
   std::error_code ec;
   if (!std::filesystem::exists(out_src_path, ec) || !std::filesystem::is_regular_file(out_src_path, ec)) {
-    error = "Referenced case asset does not exist or is not a regular file: " + out_src_path.string();
+    error = "Referenced case asset does not exist or is not a regular file: " +
+            replaydelta::core::PathToUtf8(out_src_path);
     return false;
   }
   return true;
@@ -210,8 +212,8 @@ bool validate_tracedesk_client_run(const nlohmann::json& r, std::string& error) 
     return false;
   }
   for (const char* field : {"rule", "input", "clock", "command", "kind"}) {
-    if (!r.contains(field) || !r[field].is_string()) {
-      error = std::string("TraceDesk client run missing string field: ") + field;
+    if (!r.contains(field) || !r[field].is_string() || r[field].get<std::string>().empty()) {
+      error = std::string("TraceDesk client run missing non-empty string field: ") + field;
       return false;
     }
   }
@@ -274,7 +276,7 @@ bool copy_and_record_file(const std::filesystem::path& src,
   if (!read_bytes(src, raw, error)) {
     return false;
   }
-  const std::filesystem::path dst = dst_root / std::filesystem::path(rel_dst);
+  const std::filesystem::path dst = dst_root / replaydelta::core::PathFromUtf8(rel_dst);
   if (!atomic_write_text(dst, raw, error)) {
     return false;
   }
@@ -316,8 +318,10 @@ bool TraceDeskExporter::ExportReviewContract(const EvidenceBundle& bundle,
   }
 
   // Preflight optional TraceDesk client Genesis/runs.json projection BEFORE writing any files!
+  // Only emit active Genesis/runs.json when the EvidenceBundle itself is Valid (never mark stale runs closed).
   std::optional<nlohmann::json> prepared_runs_manifest;
-  if (options.emit_client_runs_json) {
+  if (options.emit_client_runs_json &&
+      out_result.verification.status == BundleValidityStatus::Valid) {
     std::string report_raw;
     if (!read_bytes(report_json_path, report_raw, error)) {
       return false;
@@ -326,8 +330,15 @@ bool TraceDeskExporter::ExportReviewContract(const EvidenceBundle& bundle,
       const nlohmann::json rj = nlohmann::json::parse(report_raw);
       if (rj.is_object() && rj.contains("tracedesk_observations") &&
           rj["tracedesk_observations"].is_array() && !rj["tracedesk_observations"].empty()) {
+        std::set<std::string> seen_run_ids;
         for (const auto& obs : rj["tracedesk_observations"]) {
           if (!validate_tracedesk_client_run(obs, error)) {
+            return false;
+          }
+          const std::string obs_id = obs.at("id").get<std::string>();
+          if (!seen_run_ids.insert(obs_id).second) {
+            error = "Duplicate TraceDesk client observation id '" + obs_id +
+                    "' in tracedesk_observations (would trigger ambiguity collision in TraceDesk)";
             return false;
           }
         }
@@ -484,12 +495,23 @@ bool TraceDeskExporter::ExportReviewContract(const EvidenceBundle& bundle,
   }
 
   // 5b. Genesis/runs.json (strictly compatible with TraceDesk client/src/core/domain.ts:decode())
+  const std::filesystem::path runs_json_path = out_dir / "Genesis" / "runs.json";
   if (prepared_runs_manifest.has_value()) {
-    const std::filesystem::path runs_json_path = out_dir / "Genesis" / "runs.json";
     if (!atomic_write_text(runs_json_path, prepared_runs_manifest->dump(2) + "\n", error)) {
       return false;
     }
     out_result.client_runs_json_path = runs_json_path;
+  } else {
+    std::error_code ex_ec;
+    if (std::filesystem::exists(runs_json_path, ex_ec)) {
+      std::error_code rm_ec;
+      std::filesystem::remove(runs_json_path, rm_ec);
+      if (rm_ec) {
+        error = "Failed removing stale/obsolete Genesis/runs.json '" +
+                replaydelta::core::PathToUtf8(runs_json_path) + "': " + rm_ec.message();
+        return false;
+      }
+    }
   }
 
   // 6. decisions/decision-1.json ONLY when a valid human_engineer signoff exists.
@@ -670,12 +692,6 @@ bool TraceDeskExporter::ExportStandaloneCasePackage(
   }
 
   if (report_dir.has_value()) {
-    std::error_code dir_ec;
-    if (!std::filesystem::exists(*report_dir, dir_ec) ||
-        !std::filesystem::is_directory(*report_dir, dir_ec)) {
-      error = "Supplied --report-dir does not exist or is not a directory: " + report_dir->string();
-      return false;
-    }
     const std::vector<std::pair<std::string, std::string>> known_reports = {
         {"report.json", "report_json"},
         {"report.md", "report_md"},
@@ -727,10 +743,14 @@ bool TraceDeskExporter::ExportStandaloneCasePackage(
   }
   rerun << "```\n";
 
+  const std::string rerun_text = rerun.str();
   out_result.rerun_md_path = out_dir / "RERUN.md";
-  if (!atomic_write_text(out_result.rerun_md_path, rerun.str(), error)) {
+  if (!atomic_write_text(out_result.rerun_md_path, rerun_text, error)) {
     return false;
   }
+  out_result.files.push_back(CasePackageFileEntry{
+      "rerun_guide", "RERUN.md", static_cast<uint64_t>(rerun_text.size()),
+      replaydelta::core::sha256_hex(rerun_text)});
 
   nlohmann::json files_arr = nlohmann::json::array();
   for (const auto& f : out_result.files) {

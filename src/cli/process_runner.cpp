@@ -1,5 +1,7 @@
 #include "process_runner.hpp"
 
+#include "replaydelta/core/util/utf8_path.hpp"
+
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -117,24 +119,6 @@ std::optional<std::string> WideToUtf8(std::wstring_view wide, std::string& error
   return out;
 }
 
-std::filesystem::path PathFromUtf8(std::string_view utf8) {
-  std::string err;
-  auto wide = Utf8ToWide(utf8, err);
-  if (wide.has_value()) {
-    return std::filesystem::path(*wide);
-  }
-  return std::filesystem::path(std::string(utf8));
-}
-
-std::string PathToUtf8(const std::filesystem::path& path) {
-  std::string err;
-  auto utf8 = WideToUtf8(path.wstring(), err);
-  if (utf8.has_value()) {
-    return *utf8;
-  }
-  return path.string();
-}
-
 std::vector<std::string> GetCommandLineArgsUtf8(int argc, char** argv) {
   (void)argc;
   (void)argv;
@@ -231,6 +215,10 @@ ProcessRunResult RunSelfSubprocess(const std::vector<std::string>& utf8_args) {
   std::vector<std::wstring> wide_args;
   wide_args.reserve(utf8_args.size());
   for (const auto& arg : utf8_args) {
+    if (arg.find('\0') != std::string::npos) {
+      result.error_message = "Subprocess argument must not contain embedded NUL byte";
+      return result;
+    }
     auto w = Utf8ToWide(arg, err);
     if (!w.has_value()) {
       result.error_message = err;
@@ -290,14 +278,6 @@ ProcessRunResult RunSelfSubprocess(const std::vector<std::string>& utf8_args) {
 #else // POSIX (Linux / macOS)
 
 void InitializeUtf8Console() {}
-
-std::filesystem::path PathFromUtf8(std::string_view utf8) {
-  return std::filesystem::path(std::string(utf8));
-}
-
-std::string PathToUtf8(const std::filesystem::path& path) {
-  return path.string();
-}
 
 std::vector<std::string> GetCommandLineArgsUtf8(int argc, char** argv) {
   std::vector<std::string> args;
@@ -362,6 +342,10 @@ ProcessRunResult RunSelfSubprocess(const std::vector<std::string>& utf8_args) {
   arg_storage.reserve(utf8_args.size() + 1);
   arg_storage.push_back(exe_path->string());
   for (const auto& a : utf8_args) {
+    if (a.find('\0') != std::string::npos) {
+      result.error_message = "Subprocess argument must not contain embedded NUL byte";
+      return result;
+    }
     arg_storage.push_back(a);
   }
   std::vector<char*> argv;

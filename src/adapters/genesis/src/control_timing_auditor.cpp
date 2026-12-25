@@ -2,6 +2,7 @@
 
 #include "replaydelta/adapters/genesis/exact_decimal.hpp"
 #include "replaydelta/core/util/sha256.hpp"
+#include "replaydelta/core/util/utf8_path.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -18,8 +19,29 @@ namespace {
 constexpr uint64_t kMaxSafeStep = 9007199254740991ULL; // (1ULL << 53) - 1, matches JS Number.isSafeInteger
 
 std::string path_filename_utf8(const std::filesystem::path& p) {
-  const auto u8 = p.filename().u8string();
-  return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+  return replaydelta::core::PathFilenameUtf8(p);
+}
+
+bool require_strict_uint64(const nlohmann::json& obj,
+                           const char* key,
+                           uint64_t& out,
+                           std::string& error) {
+  auto it = obj.find(key);
+  if (it == obj.end() || !it->is_number_integer() || it->is_boolean()) {
+    error = std::string("Field '") + key + "' must be a non-negative integer";
+    return false;
+  }
+  if (it->is_number_unsigned()) {
+    out = it->get<uint64_t>();
+    return true;
+  }
+  const int64_t sv = it->get<int64_t>();
+  if (sv < 0) {
+    error = std::string("Field '") + key + "' must not be negative (" + std::to_string(sv) + ")";
+    return false;
+  }
+  out = static_cast<uint64_t>(sv);
+  return true;
 }
 
 bool is_valid_command_part(std::string_view part) {
@@ -42,17 +64,33 @@ int64_t safe_step_delta(uint64_t actual, uint64_t expected) noexcept {
   return -static_cast<int64_t>(expected - actual);
 }
 
-std::string make_disambiguated_tracedesk_id(const std::string& base_id,
-                                            const std::string& suffix) {
-  if (suffix.empty()) {
-    return base_id;
-  }
+std::string allocate_unique_tracedesk_id(std::set<std::string>& used_ids,
+                                         const std::string& base_id,
+                                         const std::string& preferred_suffix,
+                                         const std::string& disambig_seed) {
   constexpr size_t kMaxLen = 48;
-  if (base_id.size() + suffix.size() <= kMaxLen) {
-    return base_id + suffix;
+  const std::string preferred = base_id + preferred_suffix;
+  if (!preferred.empty() && preferred.size() <= kMaxLen && used_ids.insert(preferred).second) {
+    return preferred;
   }
-  const size_t keep = (kMaxLen > suffix.size()) ? (kMaxLen - suffix.size()) : 0;
-  return base_id.substr(0, keep) + suffix;
+
+  const std::string hash8 = replaydelta::core::sha256_hex(disambig_seed).substr(0, 8);
+  for (size_t attempt = 0; attempt < 10000; ++attempt) {
+    const std::string tag =
+        (attempt == 0) ? ("_" + hash8) : ("_" + hash8 + "_" + std::to_string(attempt));
+    const size_t keep = (kMaxLen > tag.size()) ? (kMaxLen - tag.size()) : 0;
+    std::string candidate = base_id.substr(0, keep) + tag;
+    if (candidate.empty()) {
+      candidate = "r_" + hash8;
+    }
+    if (candidate.size() > kMaxLen) {
+      candidate.resize(kMaxLen);
+    }
+    if (used_ids.insert(candidate).second) {
+      return candidate;
+    }
+  }
+  return "r_" + hash8;
 }
 
 bool is_valid_tracedesk_run_id(std::string_view id) {
@@ -164,8 +202,8 @@ bool ControlTimingAuditor::LoadCase(const std::filesystem::path& case_json_path,
 
   out_case.case_sha256 = replaydelta::core::sha256_hex(raw);
   const auto base_dir = case_json_path.parent_path();
-  out_case.resolved_baseline_path = base_dir / out_case.baseline_trace_path;
-  out_case.resolved_candidate_path = base_dir / out_case.candidate_trace_path;
+  out_case.resolved_baseline_path = base_dir / replaydelta::core::PathFromUtf8(out_case.baseline_trace_path);
+  out_case.resolved_candidate_path = base_dir / replaydelta::core::PathFromUtf8(out_case.candidate_trace_path);
   return true;
 }
 
@@ -174,7 +212,7 @@ bool ControlTimingAuditor::LoadTraceJsonl(const std::filesystem::path& trace_pat
                                           std::string& error) {
   std::ifstream ifs(trace_path, std::ios::binary);
   if (!ifs.is_open()) {
-    error = "Failed to open timing trace JSONL: " + trace_path.string();
+    error = "Failed to open timing trace JSONL: " + replaydelta::core::PathToUtf8(trace_path);
     return false;
   }
   std::ostringstream ss;
@@ -185,18 +223,34 @@ bool ControlTimingAuditor::LoadTraceJsonl(const std::filesystem::path& trace_pat
   out_trace.trace_sha256 = replaydelta::core::sha256_hex(content);
 
   const std::string fname = path_filename_utf8(trace_path);
-  std::istringstream lines(content);
-  std::string line;
-  size_t line_no = 0;
+  std::vector<std::string> all_lines;
+  {
+    std::istringstream lines(content);
+    std::string l;
+    while (std::getline(lines, l)) {
+      if (!l.empty() && l.back() == '\r') {
+        l.pop_back();
+      }
+      all_lines.push_back(std::move(l));
+    }
+  }
+  auto has_non_empty_after = [&all_lines](size_t idx) -> bool {
+    for (size_t k = idx + 1; k < all_lines.size(); ++k) {
+      if (!all_lines[k].empty()) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   bool got_header = false;
   bool got_energy = false;
+  bool got_cycle_end = false;
   std::set<std::string> seen_cmd_keys;
 
-  while (std::getline(lines, line)) {
-    ++line_no;
-    if (!line.empty() && line.back() == '\r') {
-      line.pop_back();
-    }
+  for (size_t i = 0; i < all_lines.size(); ++i) {
+    const size_t line_no = i + 1;
+    const std::string& line = all_lines[i];
     if (line.empty()) {
       continue;
     }
@@ -204,9 +258,19 @@ bool ControlTimingAuditor::LoadTraceJsonl(const std::filesystem::path& trace_pat
     nlohmann::json j;
     try {
       j = nlohmann::json::parse(line);
-    } catch (const std::exception&) {
-      out_trace.has_truncated_tail = true;
-      break;
+    } catch (const std::exception& ex) {
+      if (!has_non_empty_after(i)) {
+        if (!got_header) {
+          error = "Truncated timing trace without RunHeader at line " + std::to_string(line_no) +
+                  ": " + ex.what();
+          return false;
+        }
+        out_trace.has_truncated_tail = true;
+        break;
+      }
+      error = "Corrupted JSON line in middle of timing trace at line " + std::to_string(line_no) +
+              ": " + ex.what();
+      return false;
     }
 
     if (!j.is_object() || !j.contains("record_type") || !j["record_type"].is_string()) {
@@ -249,15 +313,41 @@ bool ControlTimingAuditor::LoadTraceJsonl(const std::filesystem::path& trace_pat
         h.input_id = j.at("input_id").get<std::string>();
         h.input_sha256 = j.value("input_sha256", std::string{});
         h.clock_id = j.at("clock_id").get<std::string>();
-        h.physics_step_us = j.at("physics_step_us").get<uint64_t>();
-        h.scan_period_steps = j.at("scan_period_steps").get<uint64_t>();
-        h.expected_delay_steps = j.at("expected_delay_steps").get<uint64_t>();
+        if (h.build_id.empty() || h.rule_version.empty() || h.input_id.empty() || h.clock_id.empty()) {
+          error = "Timing RunHeader build_id, rule_version, input_id, and clock_id must be non-empty";
+          return false;
+        }
+        if (!require_strict_uint64(j, "physics_step_us", h.physics_step_us, error) ||
+            !require_strict_uint64(j, "scan_period_steps", h.scan_period_steps, error) ||
+            !require_strict_uint64(j, "expected_delay_steps", h.expected_delay_steps, error)) {
+          error += " at line " + std::to_string(line_no);
+          return false;
+        }
+        if (h.physics_step_us == 0 || h.scan_period_steps == 0) {
+          error = "physics_step_us and scan_period_steps must be > 0 at line " +
+                  std::to_string(line_no);
+          return false;
+        }
         if (h.expected_delay_steps > kMaxSafeStep) {
           error = "expected_delay_steps exceeds safe step bound (2^53-1) at line " +
                   std::to_string(line_no);
           return false;
         }
         h.initial_state_id = j.value("initial_state_id", std::string{});
+        h.checkpoint_ref = j.value("checkpoint_ref", std::string{});
+        if (j.contains("checkpoint_step") && !j["checkpoint_step"].is_null()) {
+          uint64_t cp_step = 0;
+          if (!require_strict_uint64(j, "checkpoint_step", cp_step, error)) {
+            error += " at line " + std::to_string(line_no);
+            return false;
+          }
+          if (cp_step > kMaxSafeStep) {
+            error = "checkpoint_step exceeds safe step bound (2^53-1) at line " +
+                    std::to_string(line_no);
+            return false;
+          }
+          h.checkpoint_step = cp_step;
+        }
         h.terminal_state = j.value("terminal_state", std::string{});
         if (j.contains("external_commands")) {
           h.external_commands = j.at("external_commands").get<std::vector<std::string>>();
@@ -266,7 +356,10 @@ bool ControlTimingAuditor::LoadTraceJsonl(const std::filesystem::path& trace_pat
       } else if (rtype == "ControlCommandObservation") {
         TimingCommandObservation obs;
         obs.loop_id = j.at("loop_id").get<std::string>();
-        obs.scan_index = j.at("scan_index").get<uint64_t>();
+        if (!require_strict_uint64(j, "scan_index", obs.scan_index, error)) {
+          error += " at line " + std::to_string(line_no);
+          return false;
+        }
         obs.command_id = j.at("command_id").get<std::string>();
         if (!is_valid_command_part(obs.loop_id) || !is_valid_command_part(obs.command_id)) {
           error = "Malformed loop_id or command_id (empty or contains '/' or whitespace) at line " +
@@ -279,20 +372,33 @@ bool ControlTimingAuditor::LoadTraceJsonl(const std::filesystem::path& trace_pat
                   std::to_string(line_no);
           return false;
         }
-        obs.issued_step = j.at("issued_step").get<uint64_t>();
+        if (!require_strict_uint64(j, "issued_step", obs.issued_step, error)) {
+          error += " at line " + std::to_string(line_no);
+          return false;
+        }
         if (obs.issued_step > kMaxSafeStep) {
           error = "issued_step exceeds safe step bound (2^53-1) at line " +
                   std::to_string(line_no);
           return false;
         }
         obs.event_kind = j.value("event_kind", std::string("actuator.first-use"));
+        if (obs.event_kind.empty()) {
+          error = "ControlCommandObservation event_kind must be non-empty at line " +
+                  std::to_string(line_no);
+          return false;
+        }
         if (j.contains("effective_step") && !j["effective_step"].is_null()) {
-          obs.effective_step = j.at("effective_step").get<uint64_t>();
-          if (*obs.effective_step > kMaxSafeStep) {
+          uint64_t eff_step = 0;
+          if (!require_strict_uint64(j, "effective_step", eff_step, error)) {
+            error += " at line " + std::to_string(line_no);
+            return false;
+          }
+          if (eff_step > kMaxSafeStep) {
             error = "effective_step exceeds safe step bound (2^53-1) at line " +
                     std::to_string(line_no);
             return false;
           }
+          obs.effective_step = eff_step;
         }
         obs.complete = j.value("complete", true);
         obs.raw_locator = j.value(
@@ -306,7 +412,15 @@ bool ControlTimingAuditor::LoadTraceJsonl(const std::filesystem::path& trace_pat
         }
         got_energy = true;
         EnergyBalanceSample e;
-        e.window_end_step = j.at("window_end_step").get<uint64_t>();
+        if (!require_strict_uint64(j, "window_end_step", e.window_end_step, error)) {
+          error += " at line " + std::to_string(line_no);
+          return false;
+        }
+        if (e.window_end_step > kMaxSafeStep) {
+          error = "window_end_step exceeds safe step bound (2^53-1) at line " +
+                  std::to_string(line_no);
+          return false;
+        }
         e.drive_work = j.at("drive_work").get<std::string>();
         e.load_work = j.at("load_work").get<std::string>();
         e.delta_mech_energy = j.at("delta_mech_energy").get<std::string>();
@@ -319,6 +433,11 @@ bool ControlTimingAuditor::LoadTraceJsonl(const std::filesystem::path& trace_pat
             fname + "#line=" + std::to_string(line_no) + ",energy");
         out_trace.energy_sample = std::move(e);
       } else if (rtype == "CycleEndMarker") {
+        if (got_cycle_end) {
+          error = "Duplicate CycleEndMarker at timing trace line " + std::to_string(line_no);
+          return false;
+        }
+        got_cycle_end = true;
         out_trace.has_cycle_end_marker = true;
         const std::string st = j.value("end_status", std::string("Completed"));
         if (st != "Completed") {
@@ -335,7 +454,7 @@ bool ControlTimingAuditor::LoadTraceJsonl(const std::filesystem::path& trace_pat
   }
 
   if (!got_header) {
-    error = "Timing trace missing RunHeader: " + trace_path.string();
+    error = "Timing trace missing RunHeader: " + replaydelta::core::PathToUtf8(trace_path);
     return false;
   }
   return true;
@@ -385,12 +504,36 @@ bool ControlTimingAuditor::Audit(const TimingAuditCase& audit_case,
     return false;
   }
 
-  // Preflight check step bounds, command identities, and duplicate keys on both sides (zero UB / wrap-around!).
+  // Preflight check credentials, step bounds, command identities, and duplicate keys on both sides.
   auto validate_trace_preflight = [&](const std::string& side_label, const TimingTrace& tr) -> bool {
     if (!is_valid_tracedesk_run_id(tr.header.run_id) ||
         !is_lower_hex_sha256(tr.header.loaded_artifact_sha256)) {
       preflight_error = "Invalid run_id or loaded_artifact_sha256 on " + side_label;
       return false;
+    }
+    if (tr.header.build_id.empty() || tr.header.rule_version.empty() ||
+        tr.header.input_id.empty() || tr.header.clock_id.empty()) {
+      preflight_error = "Empty build_id/rule_version/input_id/clock_id on " + side_label;
+      return false;
+    }
+    if (tr.header.physics_step_us == 0 || tr.header.scan_period_steps == 0) {
+      preflight_error = "physics_step_us and scan_period_steps must be > 0 on " + side_label;
+      return false;
+    }
+    if (tr.header.qualification_level == QualificationLevel::LevelB_FullInitialRerun ||
+        tr.header.qualification_level == QualificationLevel::LevelC_CheckpointResume) {
+      if (tr.header.initial_state_id.empty()) {
+        preflight_error = "QualificationCredentialMissing: " + side_label +
+                          " claims LevelB/LevelC without non-empty initial_state_id";
+        return false;
+      }
+    }
+    if (tr.header.qualification_level == QualificationLevel::LevelC_CheckpointResume) {
+      if (tr.header.checkpoint_ref.empty() || !tr.header.checkpoint_step.has_value()) {
+        preflight_error = "QualificationCredentialMissing: " + side_label +
+                          " claims LevelC_CheckpointResume without checkpoint_ref and checkpoint_step";
+        return false;
+      }
     }
     if (tr.header.expected_delay_steps > kMaxSafeStep) {
       preflight_error = "expected_delay_steps exceeds safe step bound on " + side_label;
@@ -398,8 +541,9 @@ bool ControlTimingAuditor::Audit(const TimingAuditCase& audit_case,
     }
     std::set<std::string> seen;
     for (const auto& obs : tr.observations) {
-      if (!is_valid_command_part(obs.loop_id) || !is_valid_command_part(obs.command_id)) {
-        preflight_error = "Malformed loop_id or command_id on " + side_label;
+      if (!is_valid_command_part(obs.loop_id) || !is_valid_command_part(obs.command_id) ||
+          obs.event_kind.empty()) {
+        preflight_error = "Malformed loop_id, command_id, or empty event_kind on " + side_label;
         return false;
       }
       const std::string key = obs.CanonicalCommandKey();
@@ -490,6 +634,7 @@ bool ControlTimingAuditor::Audit(const TimingAuditCase& audit_case,
   bool any_timing_violation = false;
 
   const bool same_run_id_across_sides = (baseline.header.run_id == candidate.header.run_id);
+  std::set<std::string> used_tracedesk_ids;
 
   auto audit_side_completeness_and_timing =
       [&](const std::string& side_label, const TimingTrace& tr, bool& side_all_ok) {
@@ -528,13 +673,17 @@ bool ControlTimingAuditor::Audit(const TimingAuditCase& audit_case,
           const std::string key = obs.CanonicalCommandKey();
           const uint64_t expected_step = obs.issued_step + tr.header.expected_delay_steps;
 
-          // Project into TraceDesk client domain.ts:decode()-compatible observation without ID collisions!
+          // Project into TraceDesk client domain.ts:decode()-compatible observation with global ID uniqueness!
           std::string obs_suffix = side_suffix;
           if (tr.observations.size() > 1) {
             obs_suffix += "_" + std::to_string(obs_idx + 1);
           }
+          const std::string disambig_seed =
+              side_label + "|" + tr.header.run_id + "|" + tr.header.loaded_artifact_sha256 + "|" +
+              key + "|" + std::to_string(obs_idx);
           TraceDeskClientObservation td_obs;
-          td_obs.id = make_disambiguated_tracedesk_id(tr.header.run_id, obs_suffix);
+          td_obs.id = allocate_unique_tracedesk_id(
+              used_tracedesk_ids, tr.header.run_id, obs_suffix, disambig_seed);
           td_obs.loaded = tr.header.loaded_artifact_sha256;
           td_obs.rule = tr.header.rule_version;
           td_obs.input = tr.header.input_id;
@@ -726,100 +875,153 @@ bool ControlTimingAuditor::Audit(const TimingAuditCase& audit_case,
   }
 
   // 5. Independent exact work-energy residual verification (r_E = W_drive - W_load - dE_mech).
+  // NEVER mark missing energy samples as PASS, and NEVER skip evaluating one side when the other is missing.
   bool any_energy_violation = false;
-  if (baseline.energy_sample.has_value() != candidate.energy_sample.has_value()) {
+  out_report.baseline_energy_observed = baseline.energy_sample.has_value();
+  out_report.candidate_energy_observed = candidate.energy_sample.has_value();
+  out_report.baseline_energy_ok = false;
+  out_report.candidate_energy_ok = false;
+
+  if (!baseline.energy_sample.has_value()) {
     any_missing_evidence = true;
-    const bool missing_b = !baseline.energy_sample.has_value();
-    if (missing_b) out_report.baseline_energy_ok = false;
-    else out_report.candidate_energy_ok = false;
-    push_finding("TIM-UNK", missing_b ? "Baseline" : "Candidate", "MissingEvidenceUnknownSpan", "",
-                 std::string("EnergyBalanceSample missing on ") + (missing_b ? "Baseline" : "Candidate"),
+    push_finding("TIM-UNK", "Baseline", "MissingEvidenceUnknownSpan", "",
+                 "EnergyBalanceSample missing on Baseline; work-energy balance is NOT_OBSERVED (never assumed PASS)",
                  "EnergyBalanceSample");
-  } else if (baseline.energy_sample.has_value() && candidate.energy_sample.has_value()) {
-    if (baseline.energy_sample->unit != candidate.energy_sample->unit) {
+  }
+  if (!candidate.energy_sample.has_value()) {
+    any_missing_evidence = true;
+    push_finding("TIM-UNK", "Candidate", "MissingEvidenceUnknownSpan", "",
+                 "EnergyBalanceSample missing on Candidate; work-energy balance is NOT_OBSERVED (never assumed PASS)",
+                 "EnergyBalanceSample");
+  }
+
+  if (baseline.energy_sample.has_value() && candidate.energy_sample.has_value()) {
+    const auto& be = *baseline.energy_sample;
+    const auto& ce = *candidate.energy_sample;
+    if (be.unit != ce.unit) {
       preflight_error = "PhysicalUnitMismatch on EnergyBalanceSample: Baseline '" +
-                        baseline.energy_sample->unit + "' != Candidate '" +
-                        candidate.energy_sample->unit + "'";
+                        be.unit + "' != Candidate '" + ce.unit + "'";
       out_report.verdict = TimingAuditVerdict::PreflightError;
       out_report.exit_code = timing_verdict_exit_code(out_report.verdict);
       return false;
     }
-
-    auto eval_energy = [&](const std::string& side_label,
-                           const EnergyBalanceSample& s,
-                           bool& out_side_ok) -> bool {
-      const auto wd = ExactDecimal::DecimalNormalize(s.drive_work);
-      const auto wl = ExactDecimal::DecimalNormalize(s.load_work);
-      const auto de = ExactDecimal::DecimalNormalize(s.delta_mech_energy);
-      const auto wt = ExactDecimal::DecimalNormalize(s.load_work_target);
-      const auto wtol = ExactDecimal::DecimalNormalize(s.load_work_tol);
-      const auto rbud = ExactDecimal::DecimalNormalize(s.energy_residual_budget);
-      if (!wd.has_value() || !wl.has_value() || !de.has_value() || !wt.has_value() ||
-          !wtol.has_value() || !rbud.has_value() ||
-          (!wtol->empty() && wtol->front() == '-') ||
-          (!rbud->empty() && rbud->front() == '-')) {
-        preflight_error = "Invalid decimal values in EnergyBalanceSample on " + side_label;
+    if (be.window_end_step != ce.window_end_step) {
+      fixed_condition_violated = true;
+      push_finding("TIM-FIX", "Joint", "FixedConditionDivergence", "",
+                   "EnergyBalanceSample window_end_step diverged: Baseline=" +
+                       std::to_string(be.window_end_step) + " != Candidate=" +
+                       std::to_string(ce.window_end_step),
+                   "EnergyBalanceSample.window_end_step");
+    }
+    auto check_frozen_energy_dec = [&](const char* field_name,
+                                       const std::string& b_raw,
+                                       const std::string& c_raw) -> bool {
+      const auto cmp = ExactDecimal::DecimalCompare(b_raw, c_raw);
+      if (!cmp.has_value()) {
+        preflight_error = std::string("Invalid decimal in EnergyBalanceSample.") + field_name;
         return false;
       }
-
-      // r_E = W_drive - W_load - dE_mech
-      const auto w_minus_load = ExactDecimal::DecimalSubtract(*wd, *wl);
-      const auto residual = w_minus_load.has_value()
-                                ? ExactDecimal::DecimalSubtract(*w_minus_load, *de)
-                                : std::nullopt;
-      const auto abs_res = residual.has_value()
-                               ? ExactDecimal::DecimalAbsDiff(*residual, "0")
-                               : std::nullopt;
-      const auto load_err = ExactDecimal::DecimalAbsDiff(*wl, *wt);
-      if (!residual.has_value() || !abs_res.has_value() || !load_err.has_value()) {
-        preflight_error = "Decimal arithmetic failed evaluating EnergyBalanceSample on " + side_label;
-        return false;
+      if (*cmp != 0) {
+        fixed_condition_violated = true;
+        push_finding("TIM-FIX", "Joint", "FixedConditionDivergence", "",
+                     std::string("EnergyBalanceSample.") + field_name +
+                         " diverged between Baseline ('" + b_raw + "') and Candidate ('" + c_raw +
+                         "'); energy budget/target must remain frozen across comparison",
+                     std::string("EnergyBalanceSample.") + field_name);
       }
-      const auto res_cmp = ExactDecimal::DecimalCompare(*abs_res, *rbud);
-      const auto load_cmp = ExactDecimal::DecimalCompare(*load_err, *wtol);
-      if (!res_cmp.has_value() || !load_cmp.has_value()) {
-        preflight_error = "Decimal comparison failed evaluating EnergyBalanceSample on " + side_label;
-        return false;
-      }
-
-      EnergyBalanceEvaluation ev;
-      ev.side = side_label;
-      ev.unit = s.unit;
-      ev.drive_work = *wd;
-      ev.load_work = *wl;
-      ev.delta_mech_energy = *de;
-      ev.computed_residual = *residual;
-      ev.abs_residual = *abs_res;
-      ev.residual_budget = *rbud;
-      ev.residual_within_budget = (*res_cmp <= 0);
-      ev.load_work_target = *wt;
-      ev.load_work_abs_err = *load_err;
-      ev.load_work_tol = *wtol;
-      ev.load_work_within_tol = (*load_cmp <= 0);
-      out_side_ok = (ev.residual_within_budget && ev.load_work_within_tol);
-
-      if (!ev.residual_within_budget) {
-        any_energy_violation = true;
-        push_finding("TIM-ENG", side_label, "EnergyResidualExceeded", "",
-                     "Work-energy residual |r_E|=" + ev.abs_residual + " " + s.unit +
-                         " exceeds budget " + ev.residual_budget + " " + s.unit +
-                         " (W_drive=" + *wd + ", W_load=" + *wl + ", dE_mech=" + *de + ")",
-                     s.raw_locator);
-      }
-      if (!ev.load_work_within_tol) {
-        any_energy_violation = true;
-        push_finding("TIM-LOAD", side_label, "LoadWorkOutOfTolerance", "",
-                     "Load work W_load=" + *wl + " " + s.unit + " deviates by " +
-                         ev.load_work_abs_err + " " + s.unit + " from target " + *wt +
-                         " ± " + *wtol + " " + s.unit,
-                     s.raw_locator);
-      }
-      out_report.energy_evaluations.push_back(std::move(ev));
       return true;
     };
+    if (!check_frozen_energy_dec("energy_residual_budget", be.energy_residual_budget, ce.energy_residual_budget) ||
+        !check_frozen_energy_dec("load_work_target", be.load_work_target, ce.load_work_target) ||
+        !check_frozen_energy_dec("load_work_tol", be.load_work_tol, ce.load_work_tol)) {
+      out_report.verdict = TimingAuditVerdict::PreflightError;
+      out_report.exit_code = timing_verdict_exit_code(out_report.verdict);
+      return false;
+    }
+  }
 
-    if (!eval_energy("Baseline", *baseline.energy_sample, out_report.baseline_energy_ok) ||
-        !eval_energy("Candidate", *candidate.energy_sample, out_report.candidate_energy_ok)) {
+  auto eval_energy = [&](const std::string& side_label,
+                         const EnergyBalanceSample& s,
+                         bool& out_side_ok) -> bool {
+    const auto wd = ExactDecimal::DecimalNormalize(s.drive_work);
+    const auto wl = ExactDecimal::DecimalNormalize(s.load_work);
+    const auto de = ExactDecimal::DecimalNormalize(s.delta_mech_energy);
+    const auto wt = ExactDecimal::DecimalNormalize(s.load_work_target);
+    const auto wtol = ExactDecimal::DecimalNormalize(s.load_work_tol);
+    const auto rbud = ExactDecimal::DecimalNormalize(s.energy_residual_budget);
+    if (!wd.has_value() || !wl.has_value() || !de.has_value() || !wt.has_value() ||
+        !wtol.has_value() || !rbud.has_value() ||
+        (!wtol->empty() && wtol->front() == '-') ||
+        (!rbud->empty() && rbud->front() == '-')) {
+      preflight_error = "Invalid decimal values in EnergyBalanceSample on " + side_label;
+      return false;
+    }
+
+    // r_E = W_drive - W_load - dE_mech
+    const auto w_minus_load = ExactDecimal::DecimalSubtract(*wd, *wl);
+    const auto residual = w_minus_load.has_value()
+                              ? ExactDecimal::DecimalSubtract(*w_minus_load, *de)
+                              : std::nullopt;
+    const auto abs_res = residual.has_value()
+                             ? ExactDecimal::DecimalAbsDiff(*residual, "0")
+                             : std::nullopt;
+    const auto load_err = ExactDecimal::DecimalAbsDiff(*wl, *wt);
+    if (!residual.has_value() || !abs_res.has_value() || !load_err.has_value()) {
+      preflight_error = "Decimal arithmetic failed evaluating EnergyBalanceSample on " + side_label;
+      return false;
+    }
+    const auto res_cmp = ExactDecimal::DecimalCompare(*abs_res, *rbud);
+    const auto load_cmp = ExactDecimal::DecimalCompare(*load_err, *wtol);
+    if (!res_cmp.has_value() || !load_cmp.has_value()) {
+      preflight_error = "Decimal comparison failed evaluating EnergyBalanceSample on " + side_label;
+      return false;
+    }
+
+    EnergyBalanceEvaluation ev;
+    ev.side = side_label;
+    ev.unit = s.unit;
+    ev.drive_work = *wd;
+    ev.load_work = *wl;
+    ev.delta_mech_energy = *de;
+    ev.computed_residual = *residual;
+    ev.abs_residual = *abs_res;
+    ev.residual_budget = *rbud;
+    ev.residual_within_budget = (*res_cmp <= 0);
+    ev.load_work_target = *wt;
+    ev.load_work_abs_err = *load_err;
+    ev.load_work_tol = *wtol;
+    ev.load_work_within_tol = (*load_cmp <= 0);
+    out_side_ok = (ev.residual_within_budget && ev.load_work_within_tol);
+
+    if (!ev.residual_within_budget) {
+      any_energy_violation = true;
+      push_finding("TIM-ENG", side_label, "EnergyResidualExceeded", "",
+                   "Work-energy residual |r_E|=" + ev.abs_residual + " " + s.unit +
+                       " exceeds budget " + ev.residual_budget + " " + s.unit +
+                       " (W_drive=" + *wd + ", W_load=" + *wl + ", dE_mech=" + *de + ")",
+                   s.raw_locator);
+    }
+    if (!ev.load_work_within_tol) {
+      any_energy_violation = true;
+      push_finding("TIM-LOAD", side_label, "LoadWorkOutOfTolerance", "",
+                   "Load work W_load=" + *wl + " " + s.unit + " deviates by " +
+                       ev.load_work_abs_err + " " + s.unit + " from target " + *wt +
+                       " ± " + *wtol + " " + s.unit,
+                   s.raw_locator);
+    }
+    out_report.energy_evaluations.push_back(std::move(ev));
+    return true;
+  };
+
+  if (baseline.energy_sample.has_value()) {
+    if (!eval_energy("Baseline", *baseline.energy_sample, out_report.baseline_energy_ok)) {
+      out_report.verdict = TimingAuditVerdict::PreflightError;
+      out_report.exit_code = timing_verdict_exit_code(out_report.verdict);
+      return false;
+    }
+  }
+  if (candidate.energy_sample.has_value()) {
+    if (!eval_energy("Candidate", *candidate.energy_sample, out_report.candidate_energy_ok)) {
       out_report.verdict = TimingAuditVerdict::PreflightError;
       out_report.exit_code = timing_verdict_exit_code(out_report.verdict);
       return false;
@@ -943,6 +1145,8 @@ std::string ControlTimingAuditor::SerializeReportJson(const TimingAuditReport& r
       {"inputs_comparable", report.inputs_comparable},
       {"baseline_timing_all_ok", report.baseline_timing_all_ok},
       {"candidate_timing_all_ok", report.candidate_timing_all_ok},
+      {"baseline_energy_observed", report.baseline_energy_observed},
+      {"candidate_energy_observed", report.candidate_energy_observed},
       {"baseline_energy_ok", report.baseline_energy_ok},
       {"candidate_energy_ok", report.candidate_energy_ok},
       {"command_comparisons", std::move(cmp_arr)},
@@ -968,8 +1172,14 @@ std::string ControlTimingAuditor::RenderReportMarkdown(const TimingAuditReport& 
      << "` (`" << report.baseline_terminal_state << "` vs `" << report.candidate_terminal_state << "`) |\n";
   md << "| 离散时序合格 (Baseline / Candidate) | `" << (report.baseline_timing_all_ok ? "PASS" : "FAIL")
      << "` / `" << (report.candidate_timing_all_ok ? "PASS" : "FAIL") << "` |\n";
-  md << "| 功/能残差合格 (Baseline / Candidate) | `" << (report.baseline_energy_ok ? "PASS" : "FAIL")
-     << "` / `" << (report.candidate_energy_ok ? "PASS" : "FAIL") << "` |\n";
+  auto energy_label = [](bool observed, bool ok) -> const char* {
+    if (!observed) return "NOT_OBSERVED";
+    return ok ? "PASS" : "FAIL";
+  };
+  md << "| 功/能残差合格 (Baseline / Candidate) | `"
+     << energy_label(report.baseline_energy_observed, report.baseline_energy_ok)
+     << "` / `"
+     << energy_label(report.candidate_energy_observed, report.candidate_energy_ok) << "` |\n";
   md << "| 下一步建议 | " << report.recommended_next_experiment << " |\n\n";
 
   if (!report.command_comparisons.empty()) {

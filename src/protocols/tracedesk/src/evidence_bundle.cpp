@@ -1,11 +1,14 @@
 #include "replaydelta/protocols/tracedesk/evidence_bundle.hpp"
 
 #include "replaydelta/core/util/sha256.hpp"
+#include "replaydelta/core/util/utf8_path.hpp"
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <fstream>
 #include <sstream>
+#include <vector>
 
 namespace replaydelta::protocols::tracedesk {
 namespace {
@@ -23,12 +26,16 @@ bool is_valid_qualification_level(std::string_view lvl) {
 
 struct ExtractedReportMeta {
   std::string case_id;
+  std::string case_sha256;
   std::string verdict;
   int exit_code{0};
   bool has_verdict{false};
   std::string effective_qualification_level;
+  bool synthetic_checkpoint_slice{false};
   std::string baseline_build_id;
   std::string candidate_build_id;
+  std::vector<std::string> baseline_valid_build_ids;
+  std::vector<std::string> candidate_valid_build_ids;
   std::string input_sha256;
 };
 
@@ -36,6 +43,9 @@ ExtractedReportMeta extract_report_meta(const nlohmann::json& rj) {
   ExtractedReportMeta meta;
   if (rj.contains("case_id") && rj["case_id"].is_string()) {
     meta.case_id = rj["case_id"].get<std::string>();
+  }
+  if (rj.contains("case_sha256") && rj["case_sha256"].is_string()) {
+    meta.case_sha256 = rj["case_sha256"].get<std::string>();
   }
   if (rj.contains("verdict") && rj["verdict"].is_object()) {
     meta.verdict = rj["verdict"].value("attribution_status", std::string{});
@@ -50,18 +60,42 @@ ExtractedReportMeta extract_report_meta(const nlohmann::json& rj) {
       rj["effective_qualification_level"].is_string()) {
     meta.effective_qualification_level = rj["effective_qualification_level"].get<std::string>();
   }
-  if (rj.contains("baseline_build_id") && rj["baseline_build_id"].is_string()) {
-    meta.baseline_build_id = rj["baseline_build_id"].get<std::string>();
-  } else if (rj.contains("baseline") && rj["baseline"].is_object() &&
-             rj["baseline"].contains("build_info") && rj["baseline"]["build_info"].is_object()) {
-    meta.baseline_build_id = rj["baseline"]["build_info"].value("git_commit", std::string{});
-  }
-  if (rj.contains("candidate_build_id") && rj["candidate_build_id"].is_string()) {
-    meta.candidate_build_id = rj["candidate_build_id"].get<std::string>();
-  } else if (rj.contains("candidate") && rj["candidate"].is_object() &&
-             rj["candidate"].contains("build_info") && rj["candidate"]["build_info"].is_object()) {
-    meta.candidate_build_id = rj["candidate"]["build_info"].value("git_commit", std::string{});
-  }
+  meta.synthetic_checkpoint_slice = rj.value("synthetic_checkpoint_slice", false);
+
+  auto extract_side_build = [&](const char* top_key,
+                                const char* side_key,
+                                std::string& out_default_id,
+                                std::vector<std::string>& out_valid_ids) {
+    if (rj.contains(top_key) && rj[top_key].is_string()) {
+      out_default_id = rj[top_key].get<std::string>();
+      if (!out_default_id.empty()) {
+        out_valid_ids.push_back(out_default_id);
+      }
+      return;
+    }
+    if (rj.contains(side_key) && rj[side_key].is_object() &&
+        rj[side_key].contains("build_info") && rj[side_key]["build_info"].is_object()) {
+      const auto& bi = rj[side_key]["build_info"];
+      const std::string commit = bi.value("git_commit", std::string{});
+      const std::string engine = bi.value("engine_id", std::string{});
+      if (!engine.empty() && !commit.empty() && commit != "unknown") {
+        const std::string composite = engine + "@" + commit;
+        out_default_id = composite;
+        out_valid_ids.push_back(composite);
+        out_valid_ids.push_back(engine);
+        out_valid_ids.push_back(commit);
+      } else if (!engine.empty()) {
+        out_default_id = engine;
+        out_valid_ids.push_back(engine);
+      } else if (!commit.empty()) {
+        out_default_id = commit;
+        out_valid_ids.push_back(commit);
+      }
+    }
+  };
+  extract_side_build("baseline_build_id", "baseline", meta.baseline_build_id, meta.baseline_valid_build_ids);
+  extract_side_build("candidate_build_id", "candidate", meta.candidate_build_id, meta.candidate_valid_build_ids);
+
   if (rj.contains("input_sha256") && rj["input_sha256"].is_string()) {
     meta.input_sha256 = rj["input_sha256"].get<std::string>();
   } else if (rj.contains("baseline_trace_sha256") && rj["baseline_trace_sha256"].is_string() &&
@@ -71,6 +105,23 @@ ExtractedReportMeta extract_report_meta(const nlohmann::json& rj) {
         rj["candidate_trace_sha256"].get<std::string>());
   }
   return meta;
+}
+
+bool build_id_matches_meta(const std::string& candidate_id,
+                           const std::vector<std::string>& valid_ids) {
+  if (valid_ids.empty()) {
+    return true;
+  }
+  bool any_concrete = false;
+  for (const auto& v : valid_ids) {
+    if (!v.empty() && v != "unknown") {
+      any_concrete = true;
+      if (v == candidate_id) {
+        return true;
+      }
+    }
+  }
+  return !any_concrete;
 }
 
 nlohmann::json conditions_to_json(const ConditionSnapshot& c) {
@@ -122,6 +173,7 @@ nlohmann::json bundle_to_json(const EvidenceBundle& b) {
   }
   return nlohmann::json{
       {"schema_version", b.schema_version},
+      {"integrity_model", b.integrity_model},
       {"five_tuple",
        {{"case_sha256", b.case_sha256},
         {"baseline_build_id", b.baseline_build_id},
@@ -143,12 +195,12 @@ nlohmann::json bundle_to_json(const EvidenceBundle& b) {
         {"signer_id", b.human_signoff.signer_id},
         {"signed_at_utc", b.human_signoff.signed_at_utc},
         {"decision_note", b.human_signoff.decision_note},
-        {"bundle_core_sha256_at_signoff", b.human_signoff.bundle_core_sha256_at_signoff}}}};
+        {"bundle_core_sha256_at_signoff", b.human_signoff.bundle_core_sha256_at_signoff},
+        {"signoff_record_sha256", b.human_signoff.signoff_record_sha256}}}};
 }
 
 std::string path_filename_utf8(const std::filesystem::path& p) {
-  const auto u8 = p.filename().u8string();
-  return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+  return replaydelta::core::PathFilenameUtf8(p);
 }
 
 } // namespace
@@ -214,6 +266,17 @@ std::string EvidenceBundleManager::ComputeBundleCoreDigest(const EvidenceBundle&
   return replaydelta::core::sha256_hex(core.dump());
 }
 
+std::string EvidenceBundleManager::ComputeSignoffRecordDigest(const HumanSignoff& s) {
+  const nlohmann::json sj{
+      {"status", std::string(to_string(s.status))},
+      {"signer_kind", s.signer_kind},
+      {"signer_id", s.signer_id},
+      {"signed_at_utc", s.signed_at_utc},
+      {"decision_note", s.decision_note},
+      {"bundle_core_sha256_at_signoff", s.bundle_core_sha256_at_signoff}};
+  return replaydelta::core::sha256_hex(sj.dump());
+}
+
 bool EvidenceBundleManager::PackFromFiles(const std::filesystem::path& case_path,
                                           const std::filesystem::path& report_json_path,
                                           const std::string& compare_policy_id,
@@ -256,6 +319,20 @@ bool EvidenceBundleManager::PackFromFiles(const std::filesystem::path& case_path
 
   const ExtractedReportMeta meta = extract_report_meta(rj);
 
+  // Enforce strict cross-file case_sha256 binding so unrelated case/report pairs cannot be packed!
+  if (!meta.case_sha256.empty() && meta.case_sha256 != *case_sha) {
+    error = "CaseSha256Conflict: source report case_sha256 ('" + meta.case_sha256 +
+            "') does not match supplied case file SHA-256 ('" + *case_sha + "')";
+    return false;
+  }
+
+  // Refuse packing synthetic t=0 checkpoint slices as formal LevelC_CheckpointResume bundles.
+  if (meta.synthetic_checkpoint_slice && qualification_level == "LevelC_CheckpointResume") {
+    error = "SyntheticCheckpointSliceForbidden: source report was generated from a synthetic t=0 "
+            "snapshot slice and cannot be packed as a formal LevelC_CheckpointResume EvidenceBundle";
+    return false;
+  }
+
   // Strictly forbid silent QualificationLevel upgrade above what the source report proved.
   if (!meta.effective_qualification_level.empty()) {
     const int src_rank = qualification_rank(meta.effective_qualification_level);
@@ -287,25 +364,32 @@ bool EvidenceBundleManager::PackFromFiles(const std::filesystem::path& case_path
   // Enforce build ID consistency when report supplies concrete build IDs (reject silent mismatch!).
   auto resolve_build_id = [&](std::string_view label,
                               std::string& cond_id,
-                              const std::string& report_id) -> bool {
-    const bool report_concrete = (!report_id.empty() && report_id != "unknown");
+                              const std::string& default_report_id,
+                              const std::vector<std::string>& valid_ids) -> bool {
     if (cond_id.empty()) {
-      cond_id = report_id.empty() ? std::string{} : report_id;
+      cond_id = default_report_id;
       return true;
     }
-    if (report_concrete && cond_id != report_id) {
+    if (!build_id_matches_meta(cond_id, valid_ids)) {
       error = "BuildIdConflict: conditions." + std::string(label) + " ('" + cond_id +
-              "') disagrees with source report ('" + report_id + "')";
+              "') disagrees with source report ('" + default_report_id + "')";
       return false;
     }
     return true;
   };
-  if (!resolve_build_id("baseline_build_id", out_bundle.conditions.baseline_build_id, meta.baseline_build_id) ||
-      !resolve_build_id("candidate_build_id", out_bundle.conditions.candidate_build_id, meta.candidate_build_id)) {
+  if (!resolve_build_id("baseline_build_id", out_bundle.conditions.baseline_build_id,
+                        meta.baseline_build_id, meta.baseline_valid_build_ids) ||
+      !resolve_build_id("candidate_build_id", out_bundle.conditions.candidate_build_id,
+                        meta.candidate_build_id, meta.candidate_valid_build_ids)) {
     return false;
   }
   if (out_bundle.conditions.input_sha256.empty() && !meta.input_sha256.empty()) {
     out_bundle.conditions.input_sha256 = meta.input_sha256;
+  } else if (!out_bundle.conditions.input_sha256.empty() && !meta.input_sha256.empty() &&
+             out_bundle.conditions.input_sha256 != meta.input_sha256) {
+    error = "InputSha256Conflict: conditions.input_sha256 ('" + out_bundle.conditions.input_sha256 +
+            "') disagrees with source report ('" + meta.input_sha256 + "')";
+    return false;
   }
 
   out_bundle.baseline_build_id = out_bundle.conditions.baseline_build_id;
@@ -369,6 +453,8 @@ bool EvidenceBundleManager::LoadBundle(const std::filesystem::path& bundle_path,
       error = "Unsupported EvidenceBundle schema_version: " + out_bundle.schema_version;
       return false;
     }
+    out_bundle.integrity_model =
+        j.value("integrity_model", std::string("keyless_sha256_content_addressing"));
     const auto& ft = j.at("five_tuple");
     out_bundle.case_sha256 = ft.at("case_sha256").get<std::string>();
     out_bundle.baseline_build_id = ft.at("baseline_build_id").get<std::string>();
@@ -421,6 +507,8 @@ bool EvidenceBundleManager::LoadBundle(const std::filesystem::path& bundle_path,
       out_bundle.human_signoff.decision_note = sj.value("decision_note", std::string{});
       out_bundle.human_signoff.bundle_core_sha256_at_signoff =
           sj.value("bundle_core_sha256_at_signoff", std::string{});
+      out_bundle.human_signoff.signoff_record_sha256 =
+          sj.value("signoff_record_sha256", std::string{});
     }
     return true;
   } catch (const std::exception& ex) {
@@ -476,7 +564,8 @@ bool EvidenceBundleManager::RecordHumanSignoff(EvidenceBundle& bundle,
                                                const std::string& decision_note,
                                                const std::string& signed_at_utc,
                                                const std::optional<ConditionSnapshot>& active_conditions,
-                                               std::string& error) {
+                                               std::string& error,
+                                               BundleVerificationResult* out_verification) {
   if (signer_kind != "human_engineer") {
     error = "HumanSignoffRequired: signer_kind must be 'human_engineer' (got '" + signer_kind +
             "'); AI assistants may only attach AdvisoryHypothesis and cannot sign off decisions";
@@ -492,6 +581,9 @@ bool EvidenceBundleManager::RecordHumanSignoff(EvidenceBundle& bundle,
   }
 
   const BundleVerificationResult check = Verify(bundle, std::nullopt, std::nullopt, active_conditions);
+  if (out_verification != nullptr) {
+    *out_verification = check;
+  }
   if (check.status != BundleValidityStatus::Valid) {
     error = "Cannot record human signoff (" + std::string(to_string(decision)) +
             ") on bundle with validity status '" + std::string(to_string(check.status)) + "'";
@@ -504,6 +596,7 @@ bool EvidenceBundleManager::RecordHumanSignoff(EvidenceBundle& bundle,
   bundle.human_signoff.signed_at_utc = signed_at_utc;
   bundle.human_signoff.decision_note = decision_note;
   bundle.human_signoff.bundle_core_sha256_at_signoff = ComputeBundleCoreDigest(bundle);
+  bundle.human_signoff.signoff_record_sha256 = ComputeSignoffRecordDigest(bundle.human_signoff);
   return true;
 }
 
@@ -552,16 +645,29 @@ BundleVerificationResult EvidenceBundleManager::Verify(
         ", recomputed=" + cur_core + ")");
   }
 
+  bool has_case_locator = false;
+  bool has_report_locator = false;
   for (const auto& loc : bundle.raw_evidence_locators) {
-    if (loc.role == "case" && loc.sha256 != bundle.case_sha256) {
-      res.integrity_ok = false;
-      res.integrity_errors.push_back("raw_evidence_locators[case].sha256 disagrees with five_tuple.case_sha256");
+    if (loc.role == "case") {
+      has_case_locator = true;
+      if (loc.sha256 != bundle.case_sha256) {
+        res.integrity_ok = false;
+        res.integrity_errors.push_back("raw_evidence_locators[case].sha256 disagrees with five_tuple.case_sha256");
+      }
     }
-    if (loc.role == "report_json" && loc.sha256 != bundle.report_json_sha256) {
-      res.integrity_ok = false;
-      res.integrity_errors.push_back(
-          "raw_evidence_locators[report_json].sha256 disagrees with five_tuple.report_json_sha256");
+    if (loc.role == "report_json") {
+      has_report_locator = true;
+      if (loc.sha256 != bundle.report_json_sha256) {
+        res.integrity_ok = false;
+        res.integrity_errors.push_back(
+            "raw_evidence_locators[report_json].sha256 disagrees with five_tuple.report_json_sha256");
+      }
     }
+  }
+  if (!has_case_locator || !has_report_locator) {
+    res.integrity_ok = false;
+    res.integrity_errors.push_back(
+        "raw_evidence_locators must contain both 'case' and 'report_json' entries");
   }
 
   // Enforce non-authoritative invariant on all AI hypotheses.
@@ -591,6 +697,15 @@ BundleVerificationResult EvidenceBundleManager::Verify(
       res.integrity_errors.push_back(
           "Bundle core digest changed after human signoff (signed=" +
           bundle.human_signoff.bundle_core_sha256_at_signoff + ", current=" + cur_core + ")");
+    }
+    if (!bundle.human_signoff.signoff_record_sha256.empty()) {
+      const std::string recomputed_signoff = ComputeSignoffRecordDigest(bundle.human_signoff);
+      if (bundle.human_signoff.signoff_record_sha256 != recomputed_signoff) {
+        res.integrity_ok = false;
+        res.signoff_binding_ok = false;
+        res.integrity_errors.push_back(
+            "human_signoff record digest mismatch (signoff fields modified after recording)");
+      }
     }
   }
 
@@ -634,6 +749,21 @@ BundleVerificationResult EvidenceBundleManager::Verify(
             res.integrity_ok = false;
             res.integrity_errors.push_back("source_case_id disagrees with report JSON on disk");
           }
+          if (!meta.case_sha256.empty() && bundle.case_sha256 != meta.case_sha256) {
+            res.integrity_ok = false;
+            res.integrity_errors.push_back("five_tuple.case_sha256 disagrees with report JSON case_sha256 on disk");
+          }
+          if (meta.synthetic_checkpoint_slice &&
+              bundle.qualification_level == "LevelC_CheckpointResume") {
+            res.integrity_ok = false;
+            res.integrity_errors.push_back(
+                "Synthetic t=0 checkpoint slice cannot carry formal LevelC_CheckpointResume qualification");
+          }
+          if (!meta.input_sha256.empty() && bundle.conditions.input_sha256 != meta.input_sha256) {
+            res.integrity_ok = false;
+            res.integrity_errors.push_back(
+                "conditions.input_sha256 disagrees with report JSON input_sha256 on disk");
+          }
           if (meta.has_verdict &&
               (bundle.source_verdict != meta.verdict || bundle.source_exit_code != meta.exit_code)) {
             res.integrity_ok = false;
@@ -646,13 +776,11 @@ BundleVerificationResult EvidenceBundleManager::Verify(
             res.integrity_errors.push_back(
                 "bundle qualification_level exceeds report effective_qualification_level");
           }
-          if (!meta.baseline_build_id.empty() && meta.baseline_build_id != "unknown" &&
-              bundle.baseline_build_id != meta.baseline_build_id) {
+          if (!build_id_matches_meta(bundle.baseline_build_id, meta.baseline_valid_build_ids)) {
             res.integrity_ok = false;
             res.integrity_errors.push_back("baseline_build_id disagrees with report JSON on disk");
           }
-          if (!meta.candidate_build_id.empty() && meta.candidate_build_id != "unknown" &&
-              bundle.candidate_build_id != meta.candidate_build_id) {
+          if (!build_id_matches_meta(bundle.candidate_build_id, meta.candidate_valid_build_ids)) {
             res.integrity_ok = false;
             res.integrity_errors.push_back("candidate_build_id disagrees with report JSON on disk");
           }

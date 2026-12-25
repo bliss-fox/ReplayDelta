@@ -147,6 +147,8 @@ int handle_genesis_import(const std::vector<std::string>& args) {
       opts.requested_level = *ql;
     } else if (args[i] == "--include-snapshots") {
       opts.include_snapshots = true;
+    } else if (args[i] == "--allow-synthetic-checkpoint-slice") {
+      opts.allow_synthetic_checkpoint_slice = true;
     } else if (args[i] == "--checkpoint-ref" && i + 1 < args.size()) {
       opts.checkpoint_ref = args[++i];
     } else if (args[i] == "--checkpoint-time-us" && i + 1 < args.size()) {
@@ -344,9 +346,14 @@ int handle_bundle_signoff(const std::vector<std::string>& args) {
     active_cond = std::move(c);
   }
 
+  BundleVerificationResult vr;
   if (!EvidenceBundleManager::RecordHumanSignoff(
-          bundle, *signer_kind_arg, *signer_id_arg, *dec, note, timestamp, active_cond, err)) {
+          bundle, *signer_kind_arg, *signer_id_arg, *dec, note, timestamp, active_cond, err, &vr)) {
     std::cerr << "bundle-signoff rejected: " << err << "\n";
+    if (vr.status == BundleValidityStatus::TamperedEvidence ||
+        vr.status == BundleValidityStatus::StaleInvalidatedForNewCondition) {
+      return vr.exit_code;
+    }
     return 2;
   }
 

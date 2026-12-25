@@ -4,10 +4,68 @@
 
 #include <algorithm>
 #include <cctype>
+#include <limits>
+#include <string>
 #include <utility>
 
 namespace replaydelta::recovery {
 namespace {
+
+constexpr uint64_t kMaxValidJournalSeq =
+    static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) - 1ULL;
+
+bool checked_seq_from_i64(sqlite3_int64 raw, uint64_t& out_seq, const char* label, std::string& error) {
+  if (raw < 0 || static_cast<uint64_t>(raw) > kMaxValidJournalSeq) {
+    error = std::string("JournalStore corrupted out-of-range ") + label + ": " + std::to_string(raw);
+    return false;
+  }
+  out_seq = static_cast<uint64_t>(raw);
+  return true;
+}
+
+bool checked_bind_seq(sqlite3* db, sqlite3_stmt* stmt, int idx, uint64_t seq, std::string& error) {
+  if (seq > kMaxValidJournalSeq) {
+    error = "JournalStore seq exceeds safe sqlite3_int64 upper bound";
+    return false;
+  }
+  if (sqlite3_bind_int64(stmt, idx, static_cast<sqlite3_int64>(seq)) != SQLITE_OK) {
+    error = sqlite3_errmsg(db);
+    return false;
+  }
+  return true;
+}
+
+bool checked_bind_i64(sqlite3* db, sqlite3_stmt* stmt, int idx, int64_t v, std::string& error) {
+  if (sqlite3_bind_int64(stmt, idx, static_cast<sqlite3_int64>(v)) != SQLITE_OK) {
+    error = sqlite3_errmsg(db);
+    return false;
+  }
+  return true;
+}
+
+bool checked_bind_text(sqlite3* db, sqlite3_stmt* stmt, int idx, const std::string& s, std::string& error) {
+  if (s.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
+    error = "JournalStore text payload exceeds sqlite3 int length limit";
+    return false;
+  }
+  if (sqlite3_bind_text(stmt, idx, s.data(), static_cast<int>(s.size()), SQLITE_TRANSIENT) != SQLITE_OK) {
+    error = sqlite3_errmsg(db);
+    return false;
+  }
+  return true;
+}
+
+bool checked_bind_blob(sqlite3* db, sqlite3_stmt* stmt, int idx, const std::string& s, std::string& error) {
+  if (s.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
+    error = "JournalStore blob payload exceeds sqlite3 int length limit";
+    return false;
+  }
+  if (sqlite3_bind_blob(stmt, idx, s.data(), static_cast<int>(s.size()), SQLITE_TRANSIENT) != SQLITE_OK) {
+    error = sqlite3_errmsg(db);
+    return false;
+  }
+  return true;
+}
 
 struct StmtGuard {
   sqlite3_stmt* stmt{nullptr};
@@ -241,8 +299,12 @@ bool JournalStore::LoadMeta(RecoveryMeta& out, std::string& error) const {
     error = "recovery_meta row id=1 missing";
     return false;
   }
-  out.last_committed_seq = static_cast<uint64_t>(sqlite3_column_int64(guard.stmt, 0));
-  out.last_checkpoint_seq = static_cast<uint64_t>(sqlite3_column_int64(guard.stmt, 1));
+  if (!checked_seq_from_i64(sqlite3_column_int64(guard.stmt, 0), out.last_committed_seq,
+                            "last_committed_seq", error) ||
+      !checked_seq_from_i64(sqlite3_column_int64(guard.stmt, 1), out.last_checkpoint_seq,
+                            "last_checkpoint_seq", error)) {
+    return false;
+  }
   return true;
 }
 
@@ -258,7 +320,9 @@ bool JournalStore::FindEventByRequestKey(const std::string& request_key,
     error = sqlite3_errmsg(db_);
     return false;
   }
-  sqlite3_bind_text(guard.stmt, 1, request_key.data(), static_cast<int>(request_key.size()), SQLITE_TRANSIENT);
+  if (!checked_bind_text(db_, guard.stmt, 1, request_key, error)) {
+    return false;
+  }
   const int rc = sqlite3_step(guard.stmt);
   if (rc == SQLITE_DONE) {
     return true;
@@ -268,7 +332,9 @@ bool JournalStore::FindEventByRequestKey(const std::string& request_key,
     return false;
   }
   CommittedJournalEvent ev;
-  ev.seq = static_cast<uint64_t>(sqlite3_column_int64(guard.stmt, 0));
+  if (!checked_seq_from_i64(sqlite3_column_int64(guard.stmt, 0), ev.seq, "journal_events.seq", error)) {
+    return false;
+  }
   ev.request_key = read_col_text(guard.stmt, 1);
   ev.payload_hash = read_col_text(guard.stmt, 2);
   ev.cmd_blob = read_col_blob_or_text(guard.stmt, 3);
@@ -290,13 +356,15 @@ bool JournalStore::InsertEventAndAdvanceMeta(const CommittedJournalEvent& ev, st
       error = sqlite3_errmsg(db_);
       return false;
     }
-    sqlite3_bind_int64(guard.stmt, 1, static_cast<sqlite3_int64>(ev.seq));
-    sqlite3_bind_text(guard.stmt, 2, ev.request_key.data(), static_cast<int>(ev.request_key.size()), SQLITE_TRANSIENT);
-    sqlite3_bind_text(guard.stmt, 3, ev.payload_hash.data(), static_cast<int>(ev.payload_hash.size()), SQLITE_TRANSIENT);
-    sqlite3_bind_blob(guard.stmt, 4, ev.cmd_blob.data(), static_cast<int>(ev.cmd_blob.size()), SQLITE_TRANSIENT);
-    sqlite3_bind_blob(guard.stmt, 5, ev.result_blob.data(), static_cast<int>(ev.result_blob.size()), SQLITE_TRANSIENT);
-    sqlite3_bind_text(guard.stmt, 6, ev.book_digest.data(), static_cast<int>(ev.book_digest.size()), SQLITE_TRANSIENT);
-    sqlite3_bind_int64(guard.stmt, 7, static_cast<sqlite3_int64>(ev.committed_at_ns));
+    if (!checked_bind_seq(db_, guard.stmt, 1, ev.seq, error) ||
+        !checked_bind_text(db_, guard.stmt, 2, ev.request_key, error) ||
+        !checked_bind_text(db_, guard.stmt, 3, ev.payload_hash, error) ||
+        !checked_bind_blob(db_, guard.stmt, 4, ev.cmd_blob, error) ||
+        !checked_bind_blob(db_, guard.stmt, 5, ev.result_blob, error) ||
+        !checked_bind_text(db_, guard.stmt, 6, ev.book_digest, error) ||
+        !checked_bind_i64(db_, guard.stmt, 7, ev.committed_at_ns, error)) {
+      return false;
+    }
 
     if (sqlite3_step(guard.stmt) != SQLITE_DONE) {
       error = sqlite3_errmsg(db_);
@@ -312,7 +380,9 @@ bool JournalStore::InsertEventAndAdvanceMeta(const CommittedJournalEvent& ev, st
       error = sqlite3_errmsg(db_);
       return false;
     }
-    sqlite3_bind_int64(guard.stmt, 1, static_cast<sqlite3_int64>(ev.seq));
+    if (!checked_bind_seq(db_, guard.stmt, 1, ev.seq, error)) {
+      return false;
+    }
     if (sqlite3_step(guard.stmt) != SQLITE_DONE) {
       error = sqlite3_errmsg(db_);
       return false;
@@ -332,12 +402,14 @@ bool JournalStore::SaveCheckpointAndAdvanceMeta(const StoredCheckpoint& cp, std:
       error = sqlite3_errmsg(db_);
       return false;
     }
-    sqlite3_bind_int64(guard.stmt, 1, static_cast<sqlite3_int64>(cp.checkpoint_seq));
-    sqlite3_bind_text(guard.stmt, 2, cp.schema_version.data(), static_cast<int>(cp.schema_version.size()), SQLITE_TRANSIENT);
-    sqlite3_bind_text(guard.stmt, 3, cp.rule_version.data(), static_cast<int>(cp.rule_version.size()), SQLITE_TRANSIENT);
-    sqlite3_bind_text(guard.stmt, 4, cp.engine_version.data(), static_cast<int>(cp.engine_version.size()), SQLITE_TRANSIENT);
-    sqlite3_bind_blob(guard.stmt, 5, cp.state_blob.data(), static_cast<int>(cp.state_blob.size()), SQLITE_TRANSIENT);
-    sqlite3_bind_text(guard.stmt, 6, cp.state_sha256.data(), static_cast<int>(cp.state_sha256.size()), SQLITE_TRANSIENT);
+    if (!checked_bind_seq(db_, guard.stmt, 1, cp.checkpoint_seq, error) ||
+        !checked_bind_text(db_, guard.stmt, 2, cp.schema_version, error) ||
+        !checked_bind_text(db_, guard.stmt, 3, cp.rule_version, error) ||
+        !checked_bind_text(db_, guard.stmt, 4, cp.engine_version, error) ||
+        !checked_bind_blob(db_, guard.stmt, 5, cp.state_blob, error) ||
+        !checked_bind_text(db_, guard.stmt, 6, cp.state_sha256, error)) {
+      return false;
+    }
     if (sqlite3_step(guard.stmt) != SQLITE_DONE) {
       error = sqlite3_errmsg(db_);
       return false;
@@ -352,7 +424,9 @@ bool JournalStore::SaveCheckpointAndAdvanceMeta(const StoredCheckpoint& cp, std:
       error = sqlite3_errmsg(db_);
       return false;
     }
-    sqlite3_bind_int64(guard.stmt, 1, static_cast<sqlite3_int64>(cp.checkpoint_seq));
+    if (!checked_bind_seq(db_, guard.stmt, 1, cp.checkpoint_seq, error)) {
+      return false;
+    }
     if (sqlite3_step(guard.stmt) != SQLITE_DONE) {
       error = sqlite3_errmsg(db_);
       return false;
@@ -381,7 +455,10 @@ bool JournalStore::LoadLatestCheckpoint(std::optional<StoredCheckpoint>& out,
     return false;
   }
   StoredCheckpoint cp;
-  cp.checkpoint_seq = static_cast<uint64_t>(sqlite3_column_int64(guard.stmt, 0));
+  if (!checked_seq_from_i64(sqlite3_column_int64(guard.stmt, 0), cp.checkpoint_seq,
+                            "checkpoints.checkpoint_seq", error)) {
+    return false;
+  }
   cp.schema_version = read_col_text(guard.stmt, 1);
   cp.rule_version = read_col_text(guard.stmt, 2);
   cp.engine_version = read_col_text(guard.stmt, 3);
@@ -403,7 +480,9 @@ bool JournalStore::LoadEventsAfter(uint64_t after_seq,
     error = sqlite3_errmsg(db_);
     return false;
   }
-  sqlite3_bind_int64(guard.stmt, 1, static_cast<sqlite3_int64>(after_seq));
+  if (!checked_bind_seq(db_, guard.stmt, 1, after_seq, error)) {
+    return false;
+  }
   for (;;) {
     const int rc = sqlite3_step(guard.stmt);
     if (rc == SQLITE_DONE) {
@@ -414,7 +493,9 @@ bool JournalStore::LoadEventsAfter(uint64_t after_seq,
       return false;
     }
     CommittedJournalEvent ev;
-    ev.seq = static_cast<uint64_t>(sqlite3_column_int64(guard.stmt, 0));
+    if (!checked_seq_from_i64(sqlite3_column_int64(guard.stmt, 0), ev.seq, "journal_events.seq", error)) {
+      return false;
+    }
     ev.request_key = read_col_text(guard.stmt, 1);
     ev.payload_hash = read_col_text(guard.stmt, 2);
     ev.cmd_blob = read_col_blob_or_text(guard.stmt, 3);

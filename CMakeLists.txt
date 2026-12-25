@@ -151,6 +151,7 @@ add_library(replaydelta_core STATIC
   src/core/src/model/types.cpp
   src/core/src/model/json_codecs.cpp
   src/core/src/util/sha256.cpp
+  src/core/src/util/utf8_path.cpp
   src/core/src/pipeline/execution_stream.cpp
   src/core/src/pipeline/runner_orchestrator.cpp
   src/core/src/pipeline/trace_aligner.cpp
@@ -313,6 +314,7 @@ add_executable(replaydelta_tests
   tests/test_phase6a_genesis_trajectory.cpp
   tests/test_phase6b_control_timing.cpp
   tests/test_phase6c_tracedesk_interop_and_pipeline.cpp
+  tests/test_v061_audit_hardening.cpp
 )
 target_include_directories(replaydelta_tests PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/tests"
@@ -352,4 +354,4 @@ add_test(NAME replaydelta.phase5 COMMAND replaydelta_tests "[phase5]")
 add_test(NAME replaydelta.phase6a COMMAND replaydelta_tests "[phase6a]")
 add_test(NAME replaydelta.phase6b COMMAND replaydelta_tests "[phase6b]")
 add_test(NAME replaydelta.phase6c COMMAND replaydelta_tests "[phase6c]")
-add_test(NAME replaydelta.all COMMAND replaydelta_tests)
+add_test(NAME replaydelta.v061 COMMAND replaydelta_tests "[v061]")

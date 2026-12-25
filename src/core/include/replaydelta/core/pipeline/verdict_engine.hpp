@@ -17,6 +17,15 @@ struct VerdictContext {
 
 class VerdictEngine {
 public:
+  // Verifies that Baseline and Candidate execution records belong to the same CaseManifest
+  // (matching case_id and input_sha256 when present) to prevent cross-case stream grafting.
+  static bool ValidateExecutionRecordsMatchManifest(
+      const CaseManifest& manifest,
+      const ExecutionRecord& baseline,
+      const ExecutionRecord& candidate,
+      std::string& error,
+      bool require_non_empty_identity = false);
+
   static std::optional<RepeatabilityConflict> CompareExecutionRecordsForRepeatability(
       RunSide side,
       const ExecutionRecord& run1,

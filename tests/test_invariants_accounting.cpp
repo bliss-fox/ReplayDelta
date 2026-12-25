@@ -276,6 +276,7 @@ TEST_CASE("VerdictEngine normalizes run_side for silent zero-event ConservationV
   const OrderCommand cmd_a = make_new_limit(1, 1, "A", OrderSide::Buy, 100, 10);
 
   ExecutionRecord base = make_base_exec({cmd_a});
+  base.case_id = "silent_cand_violation";
   base.build_info = make_test_build_info("liquibook_v2");
   base.effective_config.engine_id = "liquibook_v2";
   base.effective_config.read_order = ReadOrder::BizSeqOrder;

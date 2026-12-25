@@ -1,9 +1,11 @@
 #include "replaydelta/core/pipeline/execution_stream.hpp"
 
 #include "replaydelta/core/model/json_codecs.hpp"
+#include "replaydelta/core/util/utf8_path.hpp"
 
 #include <nlohmann/json.hpp>
 
+#include <set>
 #include <sstream>
 #include <system_error>
 #include <vector>
@@ -96,7 +98,7 @@ bool ExecutionStreamReader::Read(const std::filesystem::path& path,
 
   std::ifstream ifs(path, std::ios::binary);
   if (!ifs.is_open()) {
-    error = "Failed to open execution stream for reading: " + path.string();
+    error = "Failed to open execution stream for reading: " + PathToUtf8(path);
     return false;
   }
 
@@ -109,12 +111,14 @@ bool ExecutionStreamReader::Read(const std::filesystem::path& path,
     lines.push_back(std::move(line));
   }
   if (ifs.bad()) {
-    error = "I/O error while reading execution stream: " + path.string();
+    error = "I/O error while reading execution stream: " + PathToUtf8(path);
     return false;
   }
 
-  const std::string exec_filename = path.filename().string();
+  const std::string exec_filename = PathFilenameUtf8(path);
   bool saw_run_header = false;
+  bool saw_end_of_run = false;
+  std::set<uint64_t> seen_marker_positions;
 
   auto has_non_empty_after = [&lines](size_t idx) -> bool {
     for (size_t k = idx + 1; k < lines.size(); ++k) {
@@ -161,7 +165,17 @@ bool ExecutionStreamReader::Read(const std::filesystem::path& path,
     }
     const std::string record_type = rt_it->get<std::string>();
 
+    if (saw_end_of_run) {
+      error = "Unexpected record '" + record_type + "' after EndOfRun at line " +
+              std::to_string(line_no);
+      return false;
+    }
+
     if (record_type == "RunHeader") {
+      if (saw_run_header) {
+        error = "Duplicate RunHeader at line " + std::to_string(line_no);
+        return false;
+      }
       if (!j.contains("schema_version") || !j.at("schema_version").is_string()) {
         error = "RunHeader missing schema_version at line " + std::to_string(line_no);
         return false;
@@ -240,6 +254,11 @@ bool ExecutionStreamReader::Read(const std::filesystem::path& path,
         error = "Invalid CommandEndMarker at line " + std::to_string(line_no) + ": " + sub_err;
         return false;
       }
+      if (!seen_marker_positions.insert(marker.input_pos).second) {
+        error = "Duplicate CommandEndMarker for input_pos=" + std::to_string(marker.input_pos) +
+                " at line " + std::to_string(line_no);
+        return false;
+      }
       out_record.end_markers.push_back(std::move(marker));
     } else if (record_type == "ReadDiagnostic") {
       if (!saw_run_header) {
@@ -272,6 +291,7 @@ bool ExecutionStreamReader::Read(const std::filesystem::path& path,
       out_record.order_reported_active_qty = sample.reported_active_qty_by_order;
       out_record.order_raw_open_qty = sample.raw_open_qty_by_order;
       out_record.state_samples.push_back(std::move(sample));
+      saw_end_of_run = true;
       out_record.has_clean_eof_summary = !out_record.has_truncated_tail;
     } else {
       error = "Unknown record_type '" + record_type + "' at line " + std::to_string(line_no);
@@ -280,7 +300,7 @@ bool ExecutionStreamReader::Read(const std::filesystem::path& path,
   }
 
   if (!saw_run_header) {
-    error = "Execution stream contains no RunHeader: " + path.string();
+    error = "Execution stream contains no RunHeader: " + PathToUtf8(path);
     return false;
   }
 

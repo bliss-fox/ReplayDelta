@@ -172,7 +172,7 @@ TEST_CASE("Phase 3B: CLI bundle-pack and bundle-verify end-to-end with Genesis r
     "rule_version": "genesis_isolated_pivot_v1",
     "read_order": "step_pos_asc",
     "physical_tolerance": "peak_stress:10.000MPa",
-    "input_sha256": "genesis_trace_pair_v1",
+    "input_sha256": "",
     "baseline_build_id": "genesis-sim-20261224",
     "candidate_build_id": "genesis-sim-20261224"
   })json");
@@ -189,6 +189,13 @@ TEST_CASE("Phase 3B: CLI bundle-pack and bundle-verify end-to-end with Genesis r
   INFO("stderr: " << pack_res.stderr_text);
   REQUIRE(pack_res.exit_code == 0);
 
+  const auto packed_bundle_j = read_json_file(bundle_path);
+  const std::string resolved_input_sha = packed_bundle_j["conditions"]["input_sha256"].get<std::string>();
+  REQUIRE(resolved_input_sha.size() == 64);
+
+  const auto cond_resolved_file = tmp.child("cond_resolved.json");
+  write_text_file(cond_resolved_file, packed_bundle_j["conditions"].dump(2) + "\n");
+
   // Verify with unchanged conditions -> exit 0.
   const auto ver_ok_dir = tmp.child("verify_ok");
   const CliRunResult ver_ok = run_cli({
@@ -196,21 +203,15 @@ TEST_CASE("Phase 3B: CLI bundle-pack and bundle-verify end-to-end with Genesis r
       "--bundle", bundle_path.string(),
       "--case", gen_case.string(),
       "--report", (gen_dir / "genesis_report.json").string(),
-      "--new-conditions", cond_file.string(),
+      "--new-conditions", cond_resolved_file.string(),
       "--out-dir", ver_ok_dir.string()});
   REQUIRE(ver_ok.exit_code == 0);
 
   // Verify with altered physical_tolerance -> StaleInvalidatedForNewCondition (exit 17).
   const auto cond_changed = tmp.child("cond_changed.json");
-  write_text_file(cond_changed, R"json({
-    "initial_state": "mech_pose_01",
-    "rule_version": "genesis_isolated_pivot_v1",
-    "read_order": "step_pos_asc",
-    "physical_tolerance": "peak_stress:5.000MPa",
-    "input_sha256": "genesis_trace_pair_v1",
-    "baseline_build_id": "genesis-sim-20261224",
-    "candidate_build_id": "genesis-sim-20261224"
-  })json");
+  auto changed_j = packed_bundle_j["conditions"];
+  changed_j["physical_tolerance"] = "peak_stress:5.000MPa";
+  write_text_file(cond_changed, changed_j.dump(2) + "\n");
   const auto ver_stale_dir = tmp.child("verify_stale");
   const CliRunResult ver_stale = run_cli({
       "bundle-verify",

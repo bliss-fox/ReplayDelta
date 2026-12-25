@@ -100,13 +100,6 @@ public:
   static std::string ComputeCanonicalPayloadHash(const replaydelta::core::OrderCommand& cmd);
 
 private:
-  struct CachedReceipt {
-    uint64_t seq{0};
-    std::string payload_hash;
-    replaydelta::core::OrderBookStepResult step_result;
-    std::string book_digest;
-  };
-
   std::string engine_version_;
   std::string rule_version_;
   std::string fault_profile_;
@@ -116,7 +109,6 @@ private:
   uint64_t last_committed_seq_{0};
   uint64_t last_checkpoint_seq_{0};
   uint64_t external_delivery_count_{0};
-  std::unordered_map<std::string, CachedReceipt> dedup_cache_;
 };
 
 } // namespace replaydelta::recovery
