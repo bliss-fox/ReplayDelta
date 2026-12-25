@@ -1,4 +1,4 @@
-# ReplayDelta 当前交接｜`v0.6.1` 深度审计 26 项全量加固待独立复核与负责人验收（本地分支 `agy/v0.6.1-audit-hardening`）
+# ReplayDelta 当前交接｜`v0.6.1` 深度审计 26 项全量加固已通过两轮独立复核，待负责人验收（本地分支 `agy/v0.6.1-audit-hardening`）
 
 2026-12-25 · [接手约定](../AGENTS.md) · [愿景](PROJECT_VISION.md) · [设计契约](design.md) · [长期记忆](PROJECT_MEMORY.md) · [更新日志](../CHANGELOG.md) · [MIT 许可](../LICENSE) · [换机](PROJECT_MEMORY.md#move)
 
@@ -13,7 +13,7 @@
 - **Genesis 时序/世界导入与控制时序（`P0-4`、`P0-5`、`P0-6`、`P0-7`、`P1-1`、`P1-2`、`P1-5`、`P1-6`、`P2-3`、`P2-4`）**：`ControlTimingAuditor` 彻底堵死 3 处功/能残差绕过（双侧缺失报 `IncompleteEvidence` 与 `NOT_OBSERVED`，单侧缺失仍核算有数据侧，能量预算/目标/窗口不一致报 `16`），补齐 `LevelB`/`LevelC` 凭据与正步长/扫描周期检查、严格非负整数解析、文件中间坏行拒收与全局无冲突 `<= 48` 字符 TraceDesk ID 分配；`GenesisTraceAuditor` 在零变量回归（`expected_varied_parameter` 为空）中对 Baseline/Candidate 对称强制 `PhysicsToleranceExceeded`（单变量设计改进案例仍忠实记录 `baseline_within_tolerance`）、拒收同步重复指标覆盖与跨样本容差松弛、新增固定参数多步偏离终判 `TrajectoryDiverged`（退出码 `10`）；`GenesisWorldImporter` 默认拒绝在 `t=0` `world_release.json` 上签发正式 `LevelC`（仅显式 `--allow-synthetic-checkpoint-slice` 允许演示并写 `"synthetic_checkpoint_slice": true` 禁打正式包）、补齐 3D 快照字段（`com_z_m`/`velocity_z_m_s`/`rotation_x`/`rotation_y`/`omega_body_*`）、将 `JsonNumberToFixedDecimal` 与 `declared_parameters` 统一升级为有界任意标度 `DecimalNormalize`（支持 `1e20` 与真实 Chrono 3D 极小指数 `-1.977e-41`，上限 `exp_mag <= 350`、BigDecimal `<= 1024` 位）。
 - **TraceDesk 证据包、导出器、CLI 与供应链（`P0-2`、`P0-3`、`P1-3`、`P1-4`、`P1-9`、`P1-10`、`P2-1`、`P2-6`）**：`EvidenceBundleManager` 强制跨文件 `case_sha256`/`input_sha256` 一致、强制 `case`/`report_json` 定位器、拒绝将合成切片打包为正式 `LevelC`、支持同二进制双引擎复合构建 ID、显式标注 `integrity_model = "keyless_sha256_content_addressing"` 与 `signoff_record_sha256`、`bundle-signoff` 透传契约退出码 `18`/`17`；`TraceDeskExporter` 校验非空与 `runs[].id` 去重、失效/非时序导出不残留 `"closed": true` 的 `Genesis/runs.json` 并登记 `RERUN.md`；CLI 修复 8 处忽略错误码的写盘/恢复调用、`run --engine` 拦截 `liquibook_v2` + `pro_rata` 不兼容、`reduce` 核验 `input_sha256`/`read_order`/`fault_profile`、`chunk-diff` 读错退出 `12`、`genesis-pipeline` 禁止对非 `CleanComparable` 案例签 `Approved`（除非显式 `--allow-nonclean-signoff`）；移除重复 `replaydelta.all` CTest 并新增 `replaydelta.v061` 套件（保持 18 组不重复套件）；`ci.yml` 与 `release.yml` 全部 14 处 Actions 引用固定至已核实 40 位 Commit SHA 并新增 Phase 6 `genesis-pipeline` + `timing-audit` 烟雾；补全 `docs/design.md` 全阶段退出码表与威胁模型声明。
 
-**当前能做的事**　在 `agy/v0.6.1-audit-hardening` 上离线编译运行 **18 组不重复 `ctest` 套件（58 个用例 / 1375 条断言）** 与全套 Phase 1–6 命令（包含新增 `replaydelta.v061` 审计加固回归套件）：
+**当前能做的事**　在 `agy/v0.6.1-audit-hardening` 上离线编译运行 **18 组不重复 `ctest` 套件（58 个用例 / 1388 条断言）** 与全套 Phase 1–6 命令（包含新增 `replaydelta.v061` 审计加固回归套件）：
 - Phase 1：`run` / `verify-repeat` / `compare` / `pipeline`（对照 `1`/`2A`/`2B-i`/`2B-ii`/`3`/`3B` 与 `CE-01..CE-07`）；
 - Phase 2A：`recovery-demo`（静态 SQLite `3.50.4` WAL + `synchronous=FULL`、子进程 `_Exit(41)`/`_Exit(42)`、100 笔同价买单 + 卖 37 + 盘口推进后二次重试零增量 + `PayloadConflict` + 不中断对照 + 双路径性能分离）；
 - Phase 2B：`chunk-diff`（完整命令边界块摘要定位先分歧后汇合首差）与 `reduce`（单源偏序 DAG 依赖保持缩减 vs 同预算公平谓词 `ddmin` 对照）；
@@ -59,15 +59,15 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Config Release 
 
 ### 1. 开发与测试自验（2026-12-25 `agy/v0.6.1-audit-hardening` + 历史 `v0.6.0` 基线）
 
-- **`v0.6.1` 深度审计加固本地双生成器隔离自验（2026-12-25 @ `agy/v0.6.1-audit-hardening`，尚未运行云端 CI）**：
+- **`v0.6.1` 深度审计加固本地双生成器隔离自验（2026-12-25 @ `agy/v0.6.1-audit-hardening` / `2114413`，尚未运行云端 CI）**：
   - **依赖离线核验**：`python scripts/prepare_deps.py --local third_party/deps --out-dir build/v061/deps` 校验 43/43 份 SHA-256 锁定依赖通过。
-  - **Ninja Release（`build/v061/ninja-release`，MSVC 19.44 `/W4 /WX` 零自研警告）**：**18/18 CTest 套件全绿**（`1.17s` 并行，`replaydelta_tests.exe --reporter compact` 实跑 **58 个用例 / 1375 条断言全部通过**，含新增 `[v061]` 套件）。
-  - **VS2022 Release（`build/v061/vs2022-release`，MSBuild 17.14 / MSVC 19.44 `/W4 /WX` 零自研警告）**：全量干净构建通过，**18/18 CTest 套件全绿**（`6.40s`）。
+  - **Ninja Release（`build/v061/ninja-release`，MSVC 19.44 `/W4 /WX` 零自研警告）**：**18/18 CTest 套件全绿**（`1.34s` 并行，`replaydelta_tests.exe --reporter compact` 实跑 **58 个用例 / 1388 条断言全部通过**，含新增 `[v061]` 套件）。
+  - **VS2022 Release（`build/v061/vs2022-release`，MSBuild 17.14 / MSVC 19.44 `/W4 /WX` 零自研警告）**：**18/18 CTest 套件全绿**（`1.42s` 并行，`replaydelta_tests.exe --reporter compact` **58 个用例 / 1388 条断言全部通过**）。
   - **真实 `TraceDesk/client/dist/core/domain.js` 跨仓只读实测与 E2E 烟雾**：
     - 48 字符同前缀多命令提前生效（`r*46 + "b1"` / `r*46 + "c2"`，`step=16` vs `17`）：`timing-audit` 退出 `14` → `bundle-pack` → `tracedesk-export` → `domain.decode()` 与 `domain.evaluate()` 实测 `DECODE=OK`、`4/4` 唯一 ID（`maxLen=48`）、`collisions=[]`、`timing="violation"`、`deltas=[{"steps":-1}]`；
     - `run`（双命令）vs `run_1`（双命令/单命令）命名空间冲突探针：`DECODE=OK`、`unique=4/4` 与 `unique=3/3`（自动后缀哈希 `run_1_6975b737`）、`collisions=[]`；
     - CI 新增 Phase 6 精确烟雾命令 `genesis-pipeline --include-snapshots`（真实 81 帧 `plate.json`）退出 `0`、`timing-audit`（`timing_early_step16_energy_ok`）退出 `14`。
-  - **卫生与供应链守卫**：`git diff --check` 零错误、全部 44 份改动/新增文件纯 LF（`CRLF_FILES: []`）、`HEAD:experiments == b8bb0c7bd52ce7178407a791972c55c4c3d77548`、24 份 JSON 夹具全部合法、`ci.yml`（7/7）与 `release.yml`（7/7）全部 Actions 均已固定至已核实 40 位 Commit SHA。
+  - **卫生与供应链守卫**：`git diff --check` 零错误、全仓零 CRLF 文本文件、`HEAD:experiments == b8bb0c7bd52ce7178407a791972c55c4c3d77548`、24 份 JSON 夹具全部合法、`src/` 零残留 Windows 窄路径 `.string()` 报错串、`ci.yml`（7/7）与 `release.yml`（7/7）全部 Actions 均已固定至已核实 40 位 Commit SHA。
 - **`v0.6.0` 三平台 CI、ASan+UBSan 与 GitHub Release 实跑回执（2026-12-24 @ `5f6d842` / `v0.6.0`）**：
   - **主线 CI（Run [`51607605280`](https://github.com/bliss-fox/ReplayDelta/actions/runs/51607605280) @ `5f6d842`，6/7 通过，1 项 macOS 排队取消）**：
     - `Hygiene & Experiments Immutability`：`PASS`（`6s`，全树 `git diff --check` + `HEAD:experiments` 守卫）；
@@ -139,7 +139,9 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Config Release 
 - **`v0.5.0` 发布准备独立复核与负责人决定**：负责人明确选定 MIT 协议（`bliss-fox`）、`release.yml` + `CHANGELOG.md` + Linux Clang `ASan+UBSan` CI，并一次性授权验证通过后合入推送 `origin/main` 与打 `v0.5.0` 标签发布 GitHub Release。经独立只读复核员（`tokless-reviewer`）两轮审查（首轮检出 2 项阻塞与 4 项建议并全部修复，复审结论 **`PASS`**），随后按授权完成 `66ac6d9`、`b6838ec`、`b22aa66`、`adfeca2` 推送、7/7 全绿 CI（Run `51577356995`）与 `v0.5.0` 正式发布。
 - **Phase 6（梯队 B）独立只读复核与负责人决定**：负责人先授权清理 `v0.5.0` 旧分支并转入梯队 B；经独立只读复核员（`tokless-reviewer`）两轮对抗复核（首轮实跑暴露 5 项阻塞缺陷 B1–B5 与 2 项中级缺陷 M1–M2，全部修复并补充永久回归用例后，第二轮 14 项实测对抗探针 + 真实 `TraceDesk/client/dist/core/domain.js` + 18/18 CTest 复核结论 **`PASS_WITH_NON_BLOCKING_NOTES`**，且其中 2 项跨架构/去重非阻塞建议亦已落地复测）。**负责人已正式接受 Phase 6 交付并一次性授权升版 `0.6.0`、同步文档、快进合入 `main`、推送远端并打 `v0.6.0` 标签发布三平台 GitHub Release**；上述全部步骤及 Release Run `51610174777`（5/5 全绿）均已完成并回读核实。
 - **`v0.6.1` 深度审计加固（`agy/v0.6.1-audit-hardening`）独立复核与负责人决定**：
-  - **独立只读复核**：待本轮 `tokless-reviewer` 独立复核完成后回填具体结论与受测提交号；
+  - **独立只读复核（`tokless-reviewer`，两轮对抗复核）**：
+    - **首轮（@ `10f9573`，结论 `BLOCKED`）**：独立静态审计与 22 项实跑对抗探针揪出 3 项阻塞缺陷（`B1` `phase6_commands.cpp` 缺失 `#include <sstream>`、`B2` 删除 `report.json` 的 `case_sha256` 可绕过 `EvidenceBundleManager` 跨文件绑定、`B3` 清空/删除 `signoff_record_sha256` 可跳过签署篡改校验）及 `N1`（`PathFromUtf8` 空 `string_view` UBSan 防护）、`N2`（残留报错路径 `.string()`）、`N4a`（快照 `biz_seq`/`at_seq` 非负整数检查）；
+    - **第二轮（@ [`2114413`](https://github.com/bliss-fox/ReplayDelta/commit/2114413c593ce7bd8ff66af8bad619f1e3e11463)，结论 `PASS_WITH_NON_BLOCKING_NOTES`，0 阻塞缺陷）**：全部 3 项阻塞（`B1`–`B3`）与 3 项定向加固（`N1`/`N2`/`N4a`）及永久回归测试均已关闭验证；实跑 18/18 CTest（58 用例 / 1388 断言，Ninja + VS2022）、9/9 二轮对抗探针与真实 `TraceDesk/client/dist/core/domain.js` 互操作全部通过，且实测核验全部 4 个 GitHub Actions Commit SHA；保留 3 项非阻塞记录（`ComputeBookDigest` 仍复用完整快照序列化、Phase 2/4/6 重复 CLI 标志保持后者覆盖、`UNK-ID-001` 暂复用 `NoMessageIndex`；Linux GCC/Clang/`ASan+UBSan` 与 macOS AppleClang 实跑待获权推送后由 GitHub Actions CI 实证）。
   - **负责人决定**：尚未验收；尚未授权推送远端、快进合入 `main`、升版 `0.6.1` / 发布 `v0.6.1` Release 或删除旧分支 `agy/phase6-genesis-tracedesk-interop` 与 `build/phase6/`。
 
 ## 四组只读对照探针（2026-12-18 基线，未修改）
@@ -161,7 +163,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Config Release 
 
 ## 下一项可操作结果与停点
 
-1. **当前停点**：`agy/v0.6.1-audit-hardening` 已完成全部 26 项审计加固本地实现与双生成器（Ninja + VS2022）18/18 CTest + 真实 `TraceDesk` 客户端探针自验，进入独立复核后停在负责人验收前（不推送、不合入 `main`、不升版发布）。
+1. **当前停点**：`agy/v0.6.1-audit-hardening` 已完成全部 26 项审计加固本地实现、双生成器（Ninja + VS2022）18/18 CTest（58 用例 / 1388 断言）、真实 `TraceDesk` 客户端探针自验，并经 `tokless-reviewer` 两轮对抗复核通过（二轮 @ `2114413` 结论 `PASS_WITH_NON_BLOCKING_NOTES`，0 阻塞），停在负责人验收前（不推送、不合入 `main`、不升版发布）。
 2. **下一步可授权范围（均需负责人明确授权）**：
    - 验收 `agy/v0.6.1-audit-hardening` 后，授权推送任务分支 / 快进合入 `main` 触发三平台 GitHub Actions CI（含 Linux GCC/Clang/`ASan+UBSan` Debug、Windows Ninja/VS2022、macOS ARM64）；
    - 如需对外发布安全与防掩盖加固版，另行授权升版 `CMakeLists.txt` 至 `0.6.1`、归档 `CHANGELOG.md` `## [v0.6.1]` 并打 `v0.6.1` 标签触发三平台 Release；
