@@ -1,0 +1,47 @@
+name: Verify Published Release
+run-name: Verify release ${{ inputs.release_tag }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Published release tag, such as v0.7.1
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify-package:
+    name: Verify package (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            runner: windows-latest
+          - platform: linux-x64
+            runner: ubuntu-latest
+          - platform: macos-arm64
+            runner: macos-15
+    steps:
+      - name: Checkout verification script
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Download, check SHA-256, and smoke-test the release package
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_PLATFORM: ${{ matrix.platform }}
+        run: |
+          ./.github/scripts/verify-release-package.ps1 `
+            -Repository $env:GITHUB_REPOSITORY `
+            -ReleaseTag $env:RELEASE_TAG `
+            -Platform $env:RELEASE_PLATFORM `
+            -WorkDirectory (Join-Path $env:RUNNER_TEMP 'replaydelta-published-release')
