@@ -130,7 +130,7 @@ struct DiffReport {
 
   std::vector<RecordDiffEntry> records;
   std::vector<RuleViolation> violations;
-  nlohmann::json metadata{nlohmann::json::object()};
+  nlohmann::json metadata = nlohmann::json::object();
 };
 
 nlohmann::json DiffReportToJson(const DiffReport& report);

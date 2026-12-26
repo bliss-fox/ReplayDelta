@@ -13,6 +13,7 @@ using namespace replaydelta::core;
 
 TEST_CASE("DiffReport JSON round-trip and terminal summary formatting", "[html_report]") {
   DiffReport r;
+  REQUIRE(r.metadata.is_object());
   r.mode = "diff";
   r.case_id = "roundtrip_demo";
   r.verdict = Verdict::RuleViolation;
