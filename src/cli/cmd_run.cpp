@@ -122,10 +122,12 @@ int HandleRunCommand(const std::vector<std::string>& args) {
   }
 
   // Scratch directory for {output} files when --out-dir is not set (RAII-cleaned on any exit).
-  const bool use_temp_scratch = !out_opts.out_dir.has_value();
+  const bool base_to_file = baseline_cmd->find("{output}") != std::string::npos;
+  const bool cand_to_file = candidate_cmd->find("{output}") != std::string::npos;
+  const bool use_temp_scratch = !out_opts.out_dir && (base_to_file || cand_to_file);
   ScratchDirGuard scratch_guard(
       use_temp_scratch ? MakeUniqueScratchDir("replaydelta_run")
-                       : replaydelta::core::PathFromUtf8(*out_opts.out_dir),
+                       : replaydelta::core::PathFromUtf8(out_opts.out_dir.value_or("")),
       use_temp_scratch);
 
   std::optional<std::filesystem::path> input_fs_path;
@@ -136,8 +138,8 @@ int HandleRunCommand(const std::vector<std::string>& args) {
   const auto base_output = scratch_guard.path() / "baseline_output.jsonl";
   const auto cand_output = scratch_guard.path() / "candidate_output.jsonl";
   std::vector<std::filesystem::path> outputs;
-  if (baseline_cmd->find("{output}") != std::string::npos) outputs.push_back(base_output);
-  if (candidate_cmd->find("{output}") != std::string::npos) outputs.push_back(cand_output);
+  if (base_to_file) outputs.push_back(base_output);
+  if (cand_to_file) outputs.push_back(cand_output);
   if (!ValidateCommonOutputOptions(out_opts, err,
           {input_fs_path.value_or(std::filesystem::path{}), replaydelta::core::PathFromUtf8(rules_path.value_or(""))},
           std::move(outputs))) {

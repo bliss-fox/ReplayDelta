@@ -190,6 +190,18 @@ std::string json_scalar_preview(const nlohmann::json& v, bool quote_strings = fa
   return DumpExactJson(v);
 }
 
+bool contains_field_path(const nlohmann::json* node, std::string_view path,
+                         std::string_view field) {
+  if (!node || !path_matches_prefix(field, path)) return false;
+  if (path == field) return true;
+  if (!node->is_structured()) return false;
+  // Use the same paths as the diff traversal, including literal dots in keys.
+  for (const auto& [key, child] : node->items()) {
+    if (contains_field_path(&child, std::string(path) + "." + key, field)) return true;
+  }
+  return false;
+}
+
 void diff_json_values(const nlohmann::json& b,
                       const nlohmann::json& c,
                       const std::string& path,
@@ -241,10 +253,8 @@ void diff_json_values(const nlohmann::json& b,
                               const nlohmann::json* bv, const nlohmann::json* cv) -> void {
     if (is_ignored(child_path, cfg.ignore_fields)) return;
     const auto contains_input = [&](std::string_view field) {
-      if (field.size() <= child_path.size() || !path_matches_prefix(field, child_path) ||
-          is_ignored(field, cfg.ignore_fields)) return false;
-      const auto suffix = field.substr(child_path.size() + 1);
-      return (bv && ResolveJsonPath(*bv, suffix)) || (cv && ResolveJsonPath(*cv, suffix));
+      if (field.size() <= child_path.size() || is_ignored(field, cfg.ignore_fields)) return false;
+      return contains_field_path(bv, child_path, field) || contains_field_path(cv, child_path, field);
     };
     if ((!bv || !cv || bv->type() != cv->type()) &&
         !is_input_path(child_path, cfg.input_fields, auto_detect_input) &&
@@ -357,13 +367,13 @@ ChunkDigestSummary compute_chunk_summary(const std::vector<AlignedPair>& pairs,
   if (chunk_size == 0 || pairs.empty()) {
     return summary;
   }
-  const size_t total = (pairs.size() + chunk_size - 1) / chunk_size;
+  const size_t total = 1 + (pairs.size() - 1) / chunk_size;
   summary.total_chunks = total;
   summary.chunks.reserve(total);
 
   for (size_t c = 0; c < total; ++c) {
     const size_t start = c * chunk_size;
-    const size_t end = std::min(pairs.size(), start + chunk_size);
+    const size_t end = start + std::min(chunk_size, pairs.size() - start);
     std::string b_buf;
     std::string c_buf;
     bool chunk_semantic_diff = false;
@@ -501,6 +511,7 @@ bool DiffEngine::Compare(const TraceStream& baseline,
 
   // 2. Build aligned pairs (positional or keyed).
   std::vector<AlignedPair> pairs;
+  std::unordered_map<const TraceRecord*, std::string> disambiguated_keys;
   if (!config.key_field.has_value() || config.key_field->empty()) {
     if (baseline.records.size() != candidate.records.size() && !both_clean_end) {
       push_unique_reason(rep.not_comparable_reasons,
@@ -632,6 +643,10 @@ bool DiffEngine::Compare(const TraceStream& baseline,
       p.key = format_key_label(ck);
       if (auto it = b_map.find(ck); it != b_map.end()) p.baseline = it->second;
       if (auto it = c_map.find(ck); it != c_map.end()) p.candidate = it->second;
+      if (!rules.empty() && p.key != key_display.at(ck)) {
+        if (p.baseline) disambiguated_keys.emplace(p.baseline, p.key);
+        if (p.candidate) disambiguated_keys.emplace(p.candidate, p.key);
+      }
       if ((p.baseline == nullptr || p.candidate == nullptr) && treat_unmatched_as_truncation) {
         push_unique_reason(rep.not_comparable_reasons,
                            "unmatched record key '" + p.key + "' (" +
@@ -644,18 +659,21 @@ bool DiffEngine::Compare(const TraceStream& baseline,
   rep.aligned_record_count = pairs.size();
 
   // 3. Evaluate declarative rules independently on BOTH sides.
-  auto b_viols = EvaluateRules(baseline, "baseline", rules, config.key_field);
-  auto c_viols = EvaluateRules(candidate, "candidate", rules, config.key_field);
-  std::unordered_set<uint64_t> viol_baseline_lines;
-  std::unordered_set<uint64_t> viol_candidate_lines;
-  for (auto& v : b_viols) {
-    viol_baseline_lines.insert(v.line_no);
-    rep.violations.push_back(std::move(v));
-  }
-  for (auto& v : c_viols) {
-    viol_candidate_lines.insert(v.line_no);
-    rep.violations.push_back(std::move(v));
-  }
+  const auto collect_violations = [&](const TraceStream& stream, const std::string& side) {
+    std::unordered_set<uint64_t> lines;
+    for (auto& v : EvaluateRules(stream, side, rules, config.key_field)) {
+      // Keep the source-side step and use the same typed label as the aligned row.
+      if (!disambiguated_keys.empty() && v.record_index > 0) {
+        const auto it = disambiguated_keys.find(&stream.records.at(v.record_index - 1));
+        if (it != disambiguated_keys.end()) v.key = it->second;
+      }
+      lines.insert(v.line_no);
+      rep.violations.push_back(std::move(v));
+    }
+    return lines;
+  };
+  const auto viol_baseline_lines = collect_violations(baseline, "baseline");
+  const auto viol_candidate_lines = collect_violations(candidate, "candidate");
 
   // 4. Field-level diff with input/output attribution separation.
   bool auto_detect_input = false;

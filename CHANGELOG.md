@@ -11,6 +11,7 @@ All notable changes to ReplayDelta are documented in this file.
 - Report a one-sided missing nested input as `NOT_COMPARABLE` even when its parent disappears or changes type. Keep unrelated fields classified as outputs.
 - Compare scalar Genesis configuration values, including backend and clock. TraceDesk now uses each revision's own labels.
 - Include the effective comparison policy and the SHA-256 digest of loaded rule bytes in `rd.report.v2` metadata. Older reports remain readable.
+- Use source-side line numbers for the HTML Violations filter when records are reordered by key.
 
 ## [v0.7.0] - 2026-12-25
 

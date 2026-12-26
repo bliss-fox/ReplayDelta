@@ -31,6 +31,21 @@ TEST_CASE("Exact JSON keeps numeric tokens separate from JSON strings and object
   }
 }
 
+TEST_CASE("Exact JSON round-trips boundary values and rejects unsupported numeric tokens", "[decimal_util]") {
+  const std::string largest(1024, '9');
+  const std::string smallest = "0." + std::string(1023, '0') + "1";
+  const auto doc = ParseExactJson("[" + largest + ",-" + smallest + ",1e+1023,1e-1024]");
+  REQUIRE(doc.is_array());
+  CHECK(DumpExactJson(doc[0]) == largest);
+  CHECK(EqualExactJson(doc[1], ParseExactJson("-1e-1024")));
+  CHECK(EqualExactJson(doc[2], ParseExactJson("1" + std::string(1023, '0'))));
+  CHECK(EqualExactJson(doc[3], ParseExactJson(smallest)));
+  CHECK(EqualExactJson(doc, ParseExactJson(DumpExactJson(doc))));
+  CHECK(ParseExactJson(largest + "9").is_discarded());
+  CHECK(ParseExactJson(smallest + "1").is_discarded());
+  CHECK(ParseExactJson(std::string("[1.25]") + '\0' + "[2]").is_discarded());
+}
+
 TEST_CASE("BigDecimal parses fixed, scientific, negative, and huge numbers", "[decimal_util]") {
   auto norm = [](std::string_view s) {
     const auto p = BigDecimal::Parse(s);

@@ -17,7 +17,6 @@
 
 #include <filesystem>
 #include <iostream>
-#include <system_error>
 
 namespace replaydelta::cli {
 
@@ -351,14 +350,7 @@ int HandleReduceCommand(const std::vector<std::string>& args) {
     }
   }
 
-  ScratchDirGuard scratch_guard(MakeUniqueScratchDir("replaydelta_reduce"), true);
-  std::error_code ec;
-  std::filesystem::create_directories(scratch_guard.path(), ec);
-  if (ec) {
-    std::cerr << "Error: failed creating scratch directory '"
-              << replaydelta::core::PathToUtf8(scratch_guard.path()) << "': " << ec.message() << "\n";
-    return 2;
-  }
+  ScratchDirGuard scratch_guard(MakeUniqueScratchDir("replaydelta_reduce"));
 
   // Run full input first to capture target failure signature.
   replaydelta::core::DiffReport full_report;

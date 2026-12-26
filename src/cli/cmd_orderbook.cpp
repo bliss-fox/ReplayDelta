@@ -103,8 +103,9 @@ int HandleOrderBookCommand(const std::vector<std::string>& args) {
 #if REPLAYDELTA_HAS_RECOVERY
   if (sub == "recover" && out_opts.out_dir) {
     const auto dir = replaydelta::core::PathFromUtf8(*out_opts.out_dir);
-    for (const auto* name : {"hundred_before.db", "hundred_before.db-shm", "hundred_before.db-wal",
-                             "hundred_after.db", "hundred_after.db-shm", "hundred_after.db-wal",
+    // SQLite can use a rollback journal while switching each new database to WAL.
+    for (const auto* name : {"hundred_before.db", "hundred_before.db-shm", "hundred_before.db-wal", "hundred_before.db-journal",
+                             "hundred_after.db", "hundred_after.db-shm", "hundred_after.db-wal", "hundred_after.db-journal",
                              "recovered_committed.mcap", "recovery_report.json"}) {
       outputs.push_back(dir / name);
     }

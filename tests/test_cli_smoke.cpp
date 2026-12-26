@@ -110,6 +110,23 @@ TEST_CASE("CLI preflights all output paths before executing either command", "[c
   reject("run --input ./candidate_output.jsonl --out-dir ." + commands);
   CHECK_FALSE(std::filesystem::exists(tmp / "baseline_output.jsonl"));
 
+  // A directory in a generated file slot must survive even if it is empty.
+  std::filesystem::create_directories(tmp / "reserved" / "candidate_output.jsonl");
+  reject("run --input candidate_output.jsonl --out-dir reserved" + commands);
+  CHECK(std::filesystem::is_directory(tmp / "reserved" / "candidate_output.jsonl"));
+  CHECK_FALSE(std::filesystem::exists(tmp / "reserved" / "baseline_output.jsonl"));
+
+  // Detect file/directory conflicts in either order before any outputs exist.
+  reject("run --input candidate_output.jsonl --out-dir nested"
+         " --html-out nested/baseline_output.jsonl/child.htm" + commands);
+  CHECK_FALSE(std::filesystem::exists(tmp / "nested"));
+  reject("reduce --input candidate_output.jsonl --out minimal --out-dir minimal/reports" + commands);
+  CHECK_FALSE(std::filesystem::exists(tmp / "minimal"));
+  reject("diff candidate_output.jsonl candidate_output.jsonl --out-dir . --html-out candidate_output.jsonl/child.htm");
+  reject("diff candidate_output.jsonl candidate_output.jsonl --out-dir . --html-out report.json/child.htm");
+  reject("diff candidate_output.jsonl candidate_output.jsonl --out-dir . --html-out bundle --export-tracedesk bundle");
+  CHECK_FALSE(std::filesystem::exists(tmp / "bundle"));
+
   std::filesystem::create_hard_link(input, tmp / "linked.jsonl");
   reject("run --input linked.jsonl --out-dir ." + commands);
   CHECK_FALSE(std::filesystem::exists(tmp / "baseline_output.jsonl"));
@@ -130,6 +147,10 @@ TEST_CASE("CLI preflights all output paths before executing either command", "[c
 #endif
 #if REPLAYDELTA_HAS_RECOVERY
   reject("orderbook recover --out-dir . --html-out hundred_before.db");
+  const auto journal = tmp / "hundred_before.db-journal";
+  std::ofstream(journal, std::ios::binary) << trace;
+  reject("orderbook recover --out-dir . --case hundred_before.db-journal");
+  CHECK(read_text_file(journal) == trace);
   CHECK_FALSE(std::filesystem::exists(tmp / "hundred_before.db"));
 #endif
   reject("diff candidate_output.jsonl linked.jsonl --rules rules.json --out-dir . --html-out rules.json");
@@ -139,6 +160,12 @@ TEST_CASE("CLI preflights all output paths before executing either command", "[c
   reject("export-tracedesk --report candidate_output.jsonl --out-dir .");
   reject("diff candidate_output.jsonl linked.jsonl --export-tracedesk .");
   CHECK_FALSE(std::filesystem::exists(tmp / "Genesis"));
+
+  const auto scratch = invoke("run --input candidate_output.jsonl" + commands);
+  REQUIRE(scratch.launched);
+  CHECK(scratch.exit_code == 10);
+  CHECK_FALSE(std::filesystem::exists(tmp / "baseline_output.jsonl"));
+  CHECK(read_text_file(input) == trace);
 
   // With stdout-only commands, the similarly named input is a valid source.
   const auto ok = invoke("run --input candidate_output.jsonl --out-dir ."

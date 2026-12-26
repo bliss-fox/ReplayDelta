@@ -138,7 +138,7 @@ bool TraceDeskExporter::Export(const DiffReport& report,
     rule_name = string_or(g, "backend", "genesis");
     clock_desc = string_or(g, "clock", "recorded");
     // Older reports only stored one backend and clock for both revisions.
-    cand_rule = string_or(g, "candidate_backend", rule_name);
+    cand_rule = string_or(g, "candidate_backend", string_or(report.metadata, "candidate_rule", rule_name));
     cand_clock = string_or(g, "candidate_clock", clock_desc);
   } else {
     const auto baseline_rule = string_or(report.metadata, "baseline_rule", "");
@@ -146,10 +146,9 @@ bool TraceDeskExporter::Export(const DiffReport& report,
       rule_name = baseline_rule;
       clock_desc = "recorded_log_ns";
     }
-    cand_rule = rule_name;
+    cand_rule = string_or(report.metadata, "candidate_rule", rule_name);
     cand_clock = clock_desc;
   }
-  cand_rule = string_or(report.metadata, "candidate_rule", cand_rule);
 
   const std::string base_input = report.baseline_label.empty() ? "baseline" : report.baseline_label;
   const std::string cand_input = report.candidate_label.empty() ? "candidate" : report.candidate_label;

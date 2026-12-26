@@ -87,8 +87,11 @@ bool is_all_ascii_digits(std::string_view s) noexcept {
 
 struct ParamScalar {
   std::string canonical_value;
-  int type_group{0}; // 0=null, 1=bool, 2=number, 3=string, 4=other
+  int type_group{0}; // 0=null, 1=bool, 2=number, 3=string, 4=container
+  bool vector_component{false};
 };
+
+using Parameters = std::map<std::string, ParamScalar>;
 
 int json_type_group(const nlohmann::json& v) noexcept {
   if (v.is_null()) return 0;
@@ -112,39 +115,43 @@ std::string canonical_scalar_value(const nlohmann::json& v) {
 }
 
 // Recursively flattens arbitrary nested JSON objects/arrays into canonical dotted parameter paths.
-void flatten_parameters(const nlohmann::json& node,
+bool flatten_parameters(const nlohmann::json& node,
                         const std::string& prefix,
-                        std::map<std::string, ParamScalar>& out_params) {
+                        Parameters& out_params,
+                        std::string& error,
+                        bool vector_component = false) {
+  ParamScalar value{node.is_structured() ? node.type_name() : canonical_scalar_value(node),
+                    json_type_group(node), vector_component};
+  // A literal dotted key can otherwise silently overwrite a nested parameter.
+  if (!out_params.emplace(prefix, std::move(value)).second) {
+    error = "Ambiguous Genesis parameter path '" + prefix + "'";
+    return false;
+  }
   if (node.is_object()) {
     for (auto it = node.begin(); it != node.end(); ++it) {
-      const std::string next = prefix.empty() ? it.key() : (prefix + "." + it.key());
+      const std::string next = prefix + "." + it.key();
       if (is_metadata_only_param(next, it.key())) {
         continue;
       }
-      flatten_parameters(it.value(), next, out_params);
+      if (!flatten_parameters(it.value(), next, out_params, error)) return false;
     }
-    return;
-  }
-  if (node.is_array()) {
+  } else if (node.is_array()) {
+    const bool vector3 = node.size() == 3 && std::all_of(node.begin(), node.end(), IsJsonNumber);
     for (size_t i = 0; i < node.size(); ++i) {
-      const std::string next = prefix.empty() ? std::to_string(i) : (prefix + "." + std::to_string(i));
-      flatten_parameters(node[i], next, out_params);
+      const std::string next = prefix + "." + std::to_string(i);
+      if (!flatten_parameters(node[i], next, out_params, error, vector3)) return false;
     }
-    return;
   }
-  if (!prefix.empty()) {
-    out_params[prefix] = ParamScalar{canonical_scalar_value(node), json_type_group(node)};
-  }
+  return true;
 }
 
-std::map<std::string, ParamScalar> extract_record_parameters(const nlohmann::json& rec) {
-  std::map<std::string, ParamScalar> params;
+bool extract_record_parameters(const nlohmann::json& rec, Parameters& params, std::string& error) {
   for (const char* section : {"design", "geometry", "simulation", "backend", "clock", "parameters", "frame"}) {
     if (const auto value = rec.find(section); value != rec.end()) {
-      flatten_parameters(*value, section, params);
+      if (!flatten_parameters(*value, section, params, error)) return false;
     }
   }
-  return params;
+  return true;
 }
 
 std::string scalar_label(const nlohmann::json& obj, const char* key, const std::string& fallback) {
@@ -191,7 +198,8 @@ bool read_optional_string_member(const nlohmann::json& obj,
 // Generic selector matching for --vary:
 // Supports exact path ("design.hinge.pivot_mm.0"), prefix ("design.hinge.pivot_mm"),
 // leaf name ("density_kg_m3"), and 3D vector axis alias ("pivot_mm.0" <-> "pivot_x_mm").
-bool param_matches_vary_selector(std::string_view param_path, std::string_view selector) {
+bool param_matches_vary_selector(std::string_view param_path, std::string_view selector,
+                                 bool section_selector, bool vector_component) {
   if (selector.empty()) return false;
   if (param_path == selector) return true;
 
@@ -201,6 +209,9 @@ bool param_matches_vary_selector(std::string_view param_path, std::string_view s
       param_path[selector.size()] == '.') {
     return true;
   }
+
+  // An explicit section like "backend" must not also waive "geometry.backend".
+  if (section_selector) return false;
 
   // Leaf segment match: selector="density_kg_m3" matches "design.part.density_kg_m3"
   // Never allow purely numeric array indices (like --vary 0 or --vary 1) to match via leaf fallback!
@@ -212,8 +223,7 @@ bool param_matches_vary_selector(std::string_view param_path, std::string_view s
     }
 
     // 3D vector axis alias: "...<stem>_<unit>.<0|1|2>" -> "<stem>_<x|y|z>_<unit>" and "<stem>_<x|y|z>"
-    if (leaf == "0" || leaf == "1" || leaf == "2") {
-      const char axis = (leaf == "0") ? 'x' : ((leaf == "1") ? 'y' : 'z');
+    if (is_all_ascii_digits(leaf)) {
       const std::string_view parent_path = param_path.substr(0, last_dot);
       const size_t prev_dot = parent_path.rfind('.');
       const std::string_view parent_leaf =
@@ -222,6 +232,8 @@ bool param_matches_vary_selector(std::string_view param_path, std::string_view s
       if (!is_all_ascii_digits(parent_leaf) && parent_leaf == selector) {
         return true;
       }
+      if (!vector_component) return false;
+      const char axis = (leaf == "0") ? 'x' : ((leaf == "1") ? 'y' : 'z');
       // e.g. parent_leaf = "pivot_mm" or "hinge_pivot_mm", axis = 'x' => "pivot_x_mm" / "hinge_pivot_x_mm"
       const size_t us = parent_leaf.rfind('_');
       if (us != std::string_view::npos && us > 0 && us + 1 < parent_leaf.size()) {
@@ -239,15 +251,6 @@ bool param_matches_vary_selector(std::string_view param_path, std::string_view s
     }
   }
 
-  return false;
-}
-
-bool is_declared_varied(std::string_view param_path, const std::vector<std::string>& vary_params) {
-  for (const auto& sel : vary_params) {
-    if (param_matches_vary_selector(param_path, sel)) {
-      return true;
-    }
-  }
   return false;
 }
 
@@ -277,10 +280,12 @@ bool extract_trajectory_stream(const nlohmann::json& rec,
 
   const nlohmann::json* frames = nullptr;
   const char* frames_field = nullptr;
-  if (rec.contains("snapshots") && rec["snapshots"].is_array()) {
+  const bool has_trajectory = rec.contains("trajectory") && rec["trajectory"].is_array();
+  if (rec.contains("snapshots") && rec["snapshots"].is_array() &&
+      (!rec["snapshots"].empty() || !has_trajectory)) {
     frames = &rec["snapshots"];
     frames_field = "snapshots";
-  } else if (rec.contains("trajectory") && rec["trajectory"].is_array()) {
+  } else if (has_trajectory) {
     frames = &rec["trajectory"];
     frames_field = "trajectory";
   }
@@ -437,11 +442,15 @@ bool GenesisPlugin::CompareWorldRevisions(const GenesisCompareOptions& options,
   }
 
   // 2. Generic parameter extraction and causal isolation check against --vary.
-  const auto base_params = extract_record_parameters(*base_rec);
-  const auto cand_params = extract_record_parameters(*cand_rec);
+  Parameters base_params;
+  Parameters cand_params;
+  if (!extract_record_parameters(*base_rec, base_params, error) ||
+      !extract_record_parameters(*cand_rec, cand_params, error)) return false;
   std::set<std::string> all_param_keys;
   for (const auto& [k, _] : base_params) all_param_keys.insert(k);
   for (const auto& [k, _] : cand_params) all_param_keys.insert(k);
+  std::set<std::string> sections;
+  for (const auto& k : all_param_keys) sections.insert(k.substr(0, k.find('.')));
 
   std::vector<GenesisParameterDiff> param_diffs;
   std::vector<std::string> varied_observed;
@@ -452,6 +461,9 @@ bool GenesisPlugin::CompareWorldRevisions(const GenesisCompareOptions& options,
     const auto cit = cand_params.find(k);
     const bool in_b = (bit != base_params.end());
     const bool in_c = (cit != cand_params.end());
+    // Leaf changes describe an added or removed container. Compare container
+    // types at paths that exist in both revisions.
+    if ((!in_b && cit->second.type_group == 4) || (!in_c && bit->second.type_group == 4)) continue;
     if (in_b && in_c && bit->second.type_group == cit->second.type_group &&
         bit->second.canonical_value == cit->second.canonical_value) {
       continue;
@@ -466,7 +478,12 @@ bool GenesisPlugin::CompareWorldRevisions(const GenesisCompareOptions& options,
     const std::string bv = in_b ? fmt_val(bit->second) : "<missing>";
     const std::string cv = in_c ? fmt_val(cit->second) : "<missing>";
 
-    const bool declared = is_declared_varied(k, options.vary_params);
+    const bool vector_component = (!in_b || bit->second.vector_component) &&
+                                  (!in_c || cit->second.vector_component);
+    const bool declared = std::any_of(options.vary_params.begin(), options.vary_params.end(),
+        [&](const std::string& sel) {
+          return param_matches_vary_selector(k, sel, sections.contains(sel), vector_component);
+        });
     param_diffs.push_back(GenesisParameterDiff{k, bv, cv, declared});
     if (declared) {
       varied_observed.push_back(k);

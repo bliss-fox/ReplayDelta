@@ -35,7 +35,7 @@ TEST_CASE("Reduction preserves exact numeric dependency groups on disk", "[proce
   REQUIRE(LoadTraceFromString(R"([
     {"id":18446744073709551616,"x":1.00000000000000001},
     {"id":18446744073709551617},
-    {"id":18446744073709551616,"trigger":true},{"_end":true,"count":3}
+    {"id":1.8446744073709551616e19,"trigger":true,"small":1e-500},{"_end":true,"count":3}
   ])", "input", trace, err));
   TraceReduceConfig cfg;
   cfg.dep_key_field = "id";
@@ -55,6 +55,7 @@ TEST_CASE("Reduction preserves exact numeric dependency groups on disk", "[proce
     CHECK(loaded.declared_end_count == 2);
     CHECK(ExtractScalarKey(loaded.records[0].data, "x") == "n:1.00000000000000001");
     CHECK(ExtractScalarKey(loaded.records[1].data, "id") == "n:18446744073709551616");
+    CHECK(ExtractScalarKey(loaded.records[1].data, "small") == "n:0." + std::string(499, '0') + "1");
   }
   std::filesystem::remove_all(dir);
 }

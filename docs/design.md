@@ -84,7 +84,7 @@ Every rule supports an optional `"when": {"field": "...", "equals": ...}` filter
 
 ## 4. External Process Runner & Runnable Reduction
 
-The CLI checks declared source and destination paths before running children or writing artifacts. It resolves relative paths, checks existing file identity and rejects dangling destination symlinks. The check covers paths controlled by ReplayDelta. External programs are responsible for any additional files they open.
+The CLI checks declared source and destination paths before running children or writing artifacts. It resolves relative paths, checks existing file identity, rejects dangling destination symlinks and checks that planned files can coexist with their parent directories. The check covers paths controlled by ReplayDelta. External programs are responsible for any additional files they open.
 
 - **`ExternalProcess`** (`replaydelta run` / `reduce`): Tokenizes `--baseline-cmd` and `--candidate-cmd` with quote preservation and single-pass `{input}` / `{output}` placeholder expansion before invoking Win32 `CreateProcessW` or POSIX `fork` + `execvp` directly (avoiding shell injection and space-in-path bugs). Both `stdout` and `stderr` pipes are drained asynchronously on dedicated threads to prevent pipe deadlocks, and timeouts forcefully terminate the entire child process tree (Win32 Job Object `TerminateJobObject` / POSIX process group `kill(-pid, SIGKILL)`).
 - **`TraceReducer`** (`replaydelta reduce`): Dependency-aware Zeller `ddmin`. When `--dep-key <field>` is given, records sharing the same scalar key are kept/dropped atomically in chronological order. The minimized trace is written to `--out <minimal.jsonl>` (or `reduced_case.json` + `reduced_input.mcap` for `--orderbook-case`) and re-verified directly on the written file.
@@ -112,10 +112,10 @@ Reports produced by `DiffEngine` include `metadata.comparison_policy`. The objec
 ### 6.2 Generalized Genesis Plugin
 
 - Loads arbitrary `world_release` JSON documents (`records[]` keyed by `revision`) without mechanism-specific field hardcoding.
-- Recursively flattens `design`, `geometry`, `simulation`, `backend`, `clock`, `parameters`, and `frame` into dotted parameter paths.
+- Recursively flattens `design`, `geometry`, `simulation`, `backend`, `clock`, `parameters`, and `frame` into dotted parameter paths. Two values in one revision that flatten to the same path cause a parse error (exit 2). An object-to-array change at the same path counts as a parameter change even if the child values match.
 - Scalars retain the section name as their path. A change from `"backend":"cpu"` to `"backend":"cuda"` requires `--vary backend`. Per-revision labels are stored in `metadata.genesis` under `backend`, `clock`, `candidate_backend` and `candidate_clock`. TraceDesk falls back to the original labels for older reports.
-- Matches `--vary` selectors by exact path (`design.hinge.pivot_mm.0`), prefix (`design.hinge.pivot_mm`), leaf name (`stiffness_n_m`), or 3D vector axis alias (`pivot_x_mm`). Undeclared parameter changes suspend comparability (`NOT_COMPARABLE`).
-- Extracts `snapshots` or `trajectory` frames (auto-detecting `time_us`/`step`/`frame_index`/`t` alignment keys) and compares through `DiffEngine` + `RuleEngine`.
+- Matches `--vary` selectors by exact path (`design.hinge.pivot_mm.0`), prefix (`design.hinge.pivot_mm`), leaf name (`stiffness_n_m`), or axis alias (`pivot_x_mm`) for arrays of three numbers. A top-level section takes precedence over a leaf of the same name. When both `backend` and `geometry.backend` change, varying both requires `--vary backend,geometry.backend`. Undeclared parameter changes suspend comparability (`NOT_COMPARABLE`).
+- Uses populated `snapshots` first, then `trajectory` if present. A lone empty frame array still represents zero frames. The adapter detects `time_us`/`step`/`frame_index`/`t` alignment keys and compares through `DiffEngine` + `RuleEngine`.
 
 ### 6.3 Lean TraceDesk Export
 

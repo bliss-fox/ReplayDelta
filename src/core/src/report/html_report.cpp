@@ -53,14 +53,14 @@ std::string escape_html_text(std::string_view text) {
   return out;
 }
 
-// JSON.parse rounds wide integers and decimals, even when the embedded bytes
-// are exact. Keep display text only for records affected by that conversion.
+// JavaScript can round wide integers and serialize floats with different digits.
+// Keep the report's decimal text for numeric values that need it.
 bool needs_exact_text(const nlohmann::json& v) {
   constexpr int64_t max_safe = 9007199254740991LL;
   if (v.is_structured()) return std::any_of(v.begin(), v.end(), needs_exact_text);
   if (v.is_number_unsigned()) return v.get<uint64_t>() > static_cast<uint64_t>(max_safe);
   if (v.is_number_integer()) return v.get<int64_t>() < -max_safe || v.get<int64_t>() > max_safe;
-  return v.is_binary() && IsJsonNumber(v);
+  return IsJsonNumber(v);
 }
 
 } // namespace
@@ -70,6 +70,14 @@ std::string HtmlReportGenerator::Render(const DiffReport& report) {
   for (auto& rec : data["records"]) {
     for (const char* key : {"baseline_json", "candidate_json"}) {
       if (needs_exact_text(rec[key])) rec[std::string(key) + "_text"] = DumpExactJson(rec[key], 2);
+    }
+  }
+  const auto policy = report.metadata.find("comparison_policy");
+  if (policy != report.metadata.end() && policy->is_object()) {
+    for (const char* key : {"chunk_size", "max_records_in_report"}) {
+      if (const auto value = policy->find(key); value != policy->end() && needs_exact_text(*value)) {
+        data["comparison_policy_text"][key] = DumpExactJson(*value);
+      }
     }
   }
   const std::string embedded_json = escape_json_for_script_tag(DumpExactJson(data));
@@ -414,6 +422,7 @@ pre {
       if (data.metadata.comparison_policy) {
         handled.comparison_policy = true;
         const p = data.metadata.comparison_policy;
+        const limits = data.comparison_policy_text || {};
         addMetaItem(grid, 'Alignment', p.key ? 'Key: ' + p.key : 'Position');
         addMetaItem(grid, 'Inputs (' + p.input_mode + ')', p.input_fields);
         addMetaItem(grid, 'Ignored fields', p.ignore_fields);
@@ -421,7 +430,8 @@ pre {
         addMetaItem(grid, 'Field tolerances (absolute)', p.field_abs_tols);
         addMetaItem(grid, 'Field tolerances (relative)', p.field_rel_tols);
         addMetaItem(grid, 'End marker required', p.require_end_marker);
-        addMetaItem(grid, 'Chunk size', p.chunk_size || 'off');
+        addMetaItem(grid, 'Chunk size', limits.chunk_size || p.chunk_size || 'off');
+        addMetaItem(grid, 'Record limit', limits.max_records_in_report || p.max_records_in_report);
         addMetaItem(grid, 'Rules (' + p.rule_count + ') SHA-256', p.rules_sha256 || 'none');
       }
 
@@ -537,10 +547,16 @@ pre {
   }
 
   const records = Array.isArray(data.records) ? data.records : [];
-  const violationsByRecord = new Set();
+  const violationsByBaselineLine = new Set();
+  const violationsByCandidateLine = new Set();
+  const violationsWithoutLine = new Set();
   violations.forEach(function(v) {
-    if (v && typeof v.record_index === 'number') {
-      violationsByRecord.add(v.record_index);
+    if (v.line_no > 0 && v.side === 'baseline') {
+      violationsByBaselineLine.add(v.line_no);
+    } else if (v.line_no > 0 && v.side === 'candidate') {
+      violationsByCandidateLine.add(v.line_no);
+    } else if (typeof v.record_index === 'number') {
+      violationsWithoutLine.add(v.record_index);
     }
   });
 
@@ -590,7 +606,9 @@ pre {
           rec.status === 'missing_candidate' || rec.status === 'missing_baseline';
       const hasViolation = rec.status === 'violation' ||
           (Array.isArray(rec.violations) && rec.violations.length > 0) ||
-          violationsByRecord.has(rec.record_index);
+          violationsByBaselineLine.has(rec.baseline_line) ||
+          violationsByCandidateLine.has(rec.candidate_line) ||
+          violationsWithoutLine.has(rec.record_index);
 
       if (activeFilter === 'diff' && !isDiffRec) return;
       if (activeFilter === 'violation' && !hasViolation) return;
