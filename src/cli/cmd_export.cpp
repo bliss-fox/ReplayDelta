@@ -1,5 +1,6 @@
 #include "cmd_export.hpp"
 
+#include "cli_platform.hpp"
 #include "replaydelta/core/report/diff_report.hpp"
 #include "replaydelta/core/util/utf8_path.hpp"
 #include "replaydelta/protocols/tracedesk/tracedesk_exporter.hpp"
@@ -55,8 +56,15 @@ int HandleExportTraceDeskCommand(const std::vector<std::string>& args) {
   }
 
   std::string err;
+  CommonOutputOptions out_opts;
+  out_opts.export_tracedesk_dir = out_dir;
+  const auto input = replaydelta::core::PathFromUtf8(*report_path);
+  if (!ValidateCommonOutputOptions(out_opts, err, {input})) {
+    std::cerr << "Error: " << err << "\n";
+    return 2;
+  }
   replaydelta::core::DiffReport report;
-  if (!replaydelta::core::ReadDiffReportJson(replaydelta::core::PathFromUtf8(*report_path), report, err)) {
+  if (!replaydelta::core::ReadDiffReportJson(input, report, err)) {
     std::cerr << "Error: " << err << "\n";
     return 2;
   }

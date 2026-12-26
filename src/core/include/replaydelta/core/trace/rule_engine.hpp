@@ -65,7 +65,8 @@ bool LoadRulesFromJson(const nlohmann::json& j,
 
 bool LoadRulesFromFile(const std::filesystem::path& path,
                        std::vector<RuleSpec>& out_rules,
-                       std::string& error);
+                       std::string& error,
+                       std::string* source_sha256 = nullptr);
 
 // Evaluates all rules independently on a single side's trace stream.
 std::vector<RuleViolation> EvaluateRules(const TraceStream& stream,

@@ -2,6 +2,7 @@
 
 #include "replaydelta/core/report/diff_report.hpp"
 #include "replaydelta/core/report/html_report.hpp"
+#include "replaydelta/core/util/exact_json.hpp"
 #include "replaydelta/core/util/utf8_path.hpp"
 
 #include <nlohmann/json.hpp>
@@ -10,6 +11,33 @@
 #include <filesystem>
 
 using namespace replaydelta::core;
+
+TEST_CASE("Report JSON and HTML preserve exact raw numbers and policy", "[html_report]") {
+  DiffReport original;
+  original.metadata["comparison_policy"] = {{"abs_tol", "0.1"}};
+  auto& record = original.records.emplace_back();
+  record.baseline_json = ParseExactJson(R"({"x":1.00000000000000001,"msg":"</script>"})");
+  record.candidate_json = ParseExactJson(R"({"id":9007199254740993})");
+  const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  const auto path = std::filesystem::temp_directory_path() / ("rd_exact_" + std::to_string(stamp) + ".json");
+  std::string err;
+  REQUIRE(WriteDiffReportJson(original, path, err));
+  DiffReport loaded;
+  REQUIRE(ReadDiffReportJson(path, loaded, err));
+  std::filesystem::remove(path);
+  REQUIRE(loaded.records.size() == 1);
+  CHECK(loaded.metadata == original.metadata);
+  CHECK(DumpExactJson(loaded.records[0].baseline_json.at("x")) == "1.00000000000000001");
+  const auto html = HtmlReportGenerator::Render(loaded);
+  const std::string start = R"(<script id="rd-data" type="application/json">)";
+  REQUIRE(html.find(start) != std::string::npos);
+  const size_t offset = html.find(start) + start.size();
+  const auto data = nlohmann::json::parse(html.substr(offset, html.find("</script>", offset) - offset));
+  const auto& row = data.at("records").at(0);
+  CHECK(row.at("baseline_json_text").get<std::string>().find("1.00000000000000001") != std::string::npos);
+  CHECK(row.at("candidate_json_text").get<std::string>().find("9007199254740993") != std::string::npos);
+  CHECK(data.at("metadata") == original.metadata);
+}
 
 TEST_CASE("DiffReport JSON round-trip and terminal summary formatting", "[html_report]") {
   DiffReport r;

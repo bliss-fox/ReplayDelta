@@ -1,6 +1,7 @@
 #include <catch_amalgamated.hpp>
 
 #include "replaydelta/core/util/decimal.hpp"
+#include "replaydelta/core/util/exact_json.hpp"
 #include "replaydelta/core/util/sha256.hpp"
 #include "replaydelta/core/util/utf8_path.hpp"
 
@@ -8,6 +9,27 @@
 #include <fstream>
 
 using namespace replaydelta::core;
+
+TEST_CASE("Exact JSON keeps numeric tokens separate from JSON strings and objects", "[decimal_util]") {
+  const auto doc = ParseExactJson(R"({"z":1e-500,"a":[1e500,-0.25,18446744073709551615],
+      "s":"quoted \"1.01\" \\ end","x":1.1,"x":1.00000000000000002,
+      "b":{"bytes":[49],"subtype":1}})");
+  REQUIRE(doc.is_object());
+  CHECK(doc.at("a").at(2).is_number_unsigned());
+  CHECK_FALSE(IsJsonNumber(doc.at("b")));
+  CHECK(doc.at("s") == "quoted \"1.01\" \\ end");
+  CHECK(BigDecimal::FromJsonNumber(doc.at("z")) == BigDecimal::Parse("1e-500"));
+  CHECK(BigDecimal::FromJsonNumber(doc.at("a").at(0)) == BigDecimal::Parse("1e500"));
+  CHECK(DumpExactJson(doc.at("x")) == "1.00000000000000002");
+  CHECK(EqualExactJson(doc, ParseExactJson(DumpExactJson(doc, 2))));
+  CHECK(EqualExactJson(ParseExactJson(R"([1,{"a":1.00000000000000001}])"),
+                       ParseExactJson(R"([1.0,{"a":100000000000000001e-17}])")));
+  for (const auto* bad : {"+1.0", ".5", "1.", "01.0", "-.2", "1.e1", "1.1e+", "1e-1025",
+                          "1.2.3", "1e2000", "0e-1e1", "1.0 2.0", "00", "1.2-1"}) {
+    CAPTURE(bad);
+    CHECK(ParseExactJson(std::string("[") + bad + "]").is_discarded());
+  }
+}
 
 TEST_CASE("BigDecimal parses fixed, scientific, negative, and huge numbers", "[decimal_util]") {
   auto norm = [](std::string_view s) {

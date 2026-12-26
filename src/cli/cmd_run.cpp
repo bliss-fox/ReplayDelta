@@ -113,14 +113,9 @@ int HandleRunCommand(const std::vector<std::string>& args) {
   }
 
   std::string err;
-  if (!ValidateCommonOutputOptions(out_opts, err)) {
-    std::cerr << "Error: " << err << "\n";
-    return 2;
-  }
-
   std::vector<replaydelta::core::RuleSpec> rules;
   if (rules_path.has_value()) {
-    if (!replaydelta::core::LoadRulesFromFile(replaydelta::core::PathFromUtf8(*rules_path), rules, err)) {
+    if (!replaydelta::core::LoadRulesFromFile(replaydelta::core::PathFromUtf8(*rules_path), rules, err, &diff_cfg.rules_sha256)) {
       std::cerr << "Error: " << err << "\n";
       return 2;
     }
@@ -138,20 +133,30 @@ int HandleRunCommand(const std::vector<std::string>& args) {
     input_fs_path = replaydelta::core::PathFromUtf8(*input_path);
   }
 
+  const auto base_output = scratch_guard.path() / "baseline_output.jsonl";
+  const auto cand_output = scratch_guard.path() / "candidate_output.jsonl";
+  std::vector<std::filesystem::path> outputs;
+  if (baseline_cmd->find("{output}") != std::string::npos) outputs.push_back(base_output);
+  if (candidate_cmd->find("{output}") != std::string::npos) outputs.push_back(cand_output);
+  if (!ValidateCommonOutputOptions(out_opts, err,
+          {input_fs_path.value_or(std::filesystem::path{}), replaydelta::core::PathFromUtf8(rules_path.value_or(""))},
+          std::move(outputs))) {
+    std::cerr << "Error: " << err << "\n";
+    return 2;
+  }
+
   replaydelta::core::ExternalProcessResult base_proc;
   replaydelta::core::ExternalProcessResult cand_proc;
   replaydelta::core::TraceStream base_stream;
   replaydelta::core::TraceStream cand_stream;
 
-  if (!ExecuteSideCommand("baseline", *baseline_cmd, input_fs_path,
-                          scratch_guard.path() / "baseline_output.jsonl", cwd, timeout_ms,
+  if (!ExecuteSideCommand("baseline", *baseline_cmd, input_fs_path, base_output, cwd, timeout_ms,
                           base_proc, base_stream, err)) {
     std::cerr << "Error: " << err << "\n";
     return 2;
   }
 
-  if (!ExecuteSideCommand("candidate", *candidate_cmd, input_fs_path,
-                          scratch_guard.path() / "candidate_output.jsonl", cwd, timeout_ms,
+  if (!ExecuteSideCommand("candidate", *candidate_cmd, input_fs_path, cand_output, cwd, timeout_ms,
                           cand_proc, cand_stream, err)) {
     std::cerr << "Error: " << err << "\n";
     return 2;

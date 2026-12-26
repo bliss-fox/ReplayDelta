@@ -1,6 +1,8 @@
 #include "replaydelta/core/trace/rule_engine.hpp"
 
 #include "replaydelta/core/util/decimal.hpp"
+#include "replaydelta/core/util/exact_json.hpp"
+#include "replaydelta/core/util/sha256.hpp"
 #include "replaydelta/core/util/utf8_path.hpp"
 
 #include <cstdint>
@@ -33,7 +35,7 @@ DecimalExtractResult extract_decimal_detailed(const nlohmann::json& root, std::s
   if (v == nullptr || v->is_null()) {
     return {std::nullopt, "<missing>"};
   }
-  if (v->is_number()) {
+  if (IsJsonNumber(*v)) {
     if (auto d = BigDecimal::FromJsonNumber(*v); d.has_value()) {
       return {std::move(d), {}};
     }
@@ -49,7 +51,7 @@ DecimalExtractResult extract_decimal_detailed(const nlohmann::json& root, std::s
 }
 
 bool check_json_type(const nlohmann::json& v, std::string_view expected_type) noexcept {
-  if (expected_type == "number") return v.is_number();
+  if (expected_type == "number") return IsJsonNumber(v);
   if (expected_type == "string") return v.is_string();
   if (expected_type == "bool" || expected_type == "boolean") return v.is_boolean();
   if (expected_type == "object") return v.is_object();
@@ -76,7 +78,7 @@ bool matches_when(const nlohmann::json& obj, const std::optional<RuleCondition>&
   if (v == nullptr) {
     return false;
   }
-  return *v == when->equals_value;
+  return EqualExactJson(*v, when->equals_value);
 }
 
 bool get_optional_string_field(const nlohmann::json& obj,
@@ -162,11 +164,11 @@ bool parse_single_rule(const nlohmann::json& item, size_t index, RuleSpec& out, 
         out.rhs_fields.push_back(s.get<std::string>());
       }
       if (item.contains("tol") && !item["tol"].is_null()) {
-        if (!item["tol"].is_string() && !item["tol"].is_number()) {
+        if (!item["tol"].is_string() && !IsJsonNumber(item["tol"])) {
           error = "Conservation rule '" + out.id + "' field 'tol' must be a number, string, or null";
           return false;
         }
-        out.tol = item["tol"].is_string() ? item["tol"].get<std::string>() : item["tol"].dump();
+        out.tol = item["tol"].is_string() ? item["tol"].get<std::string>() : DumpExactJson(item["tol"]);
       } else {
         out.tol = "0";
       }
@@ -184,11 +186,11 @@ bool parse_single_rule(const nlohmann::json& item, size_t index, RuleSpec& out, 
         return false;
       }
       if (item.contains("min") && !item["min"].is_null()) {
-        if (!item["min"].is_string() && !item["min"].is_number()) {
+        if (!item["min"].is_string() && !IsJsonNumber(item["min"])) {
           error = "Bounds rule '" + out.id + "' field 'min' must be a number, string, or null";
           return false;
         }
-        out.min_value = item["min"].is_string() ? item["min"].get<std::string>() : item["min"].dump();
+        out.min_value = item["min"].is_string() ? item["min"].get<std::string>() : DumpExactJson(item["min"]);
         const auto d = BigDecimal::Parse(*out.min_value);
         if (!d.has_value()) {
           error = "Bounds rule '" + out.id + "' has invalid min value: " + *out.min_value;
@@ -197,11 +199,11 @@ bool parse_single_rule(const nlohmann::json& item, size_t index, RuleSpec& out, 
         out.parsed_min = *d;
       }
       if (item.contains("max") && !item["max"].is_null()) {
-        if (!item["max"].is_string() && !item["max"].is_number()) {
+        if (!item["max"].is_string() && !IsJsonNumber(item["max"])) {
           error = "Bounds rule '" + out.id + "' field 'max' must be a number, string, or null";
           return false;
         }
-        out.max_value = item["max"].is_string() ? item["max"].get<std::string>() : item["max"].dump();
+        out.max_value = item["max"].is_string() ? item["max"].get<std::string>() : DumpExactJson(item["max"]);
         const auto d = BigDecimal::Parse(*out.max_value);
         if (!d.has_value()) {
           error = "Bounds rule '" + out.id + "' has invalid max value: " + *out.max_value;
@@ -322,7 +324,8 @@ bool LoadRulesFromJson(const nlohmann::json& j,
 
 bool LoadRulesFromFile(const std::filesystem::path& path,
                        std::vector<RuleSpec>& out_rules,
-                       std::string& error) {
+                       std::string& error,
+                       std::string* source_sha256) {
   std::ifstream in(path, std::ios::binary);
   if (!in) {
     error = "Failed to open rules file: " + PathToUtf8(path);
@@ -334,12 +337,15 @@ bool LoadRulesFromFile(const std::filesystem::path& path,
     error = "Failed reading rules file: " + PathToUtf8(path);
     return false;
   }
-  nlohmann::json parsed = nlohmann::json::parse(oss.str(), nullptr, false);
+  const std::string bytes = oss.str();
+  nlohmann::json parsed = ParseExactJson(bytes);
   if (parsed.is_discarded()) {
     error = "Invalid JSON syntax in rules file: " + PathToUtf8(path);
     return false;
   }
-  return LoadRulesFromJson(parsed, out_rules, error);
+  if (!LoadRulesFromJson(parsed, out_rules, error)) return false;
+  if (source_sha256) *source_sha256 = sha256_hex(bytes);
+  return true;
 }
 
 std::vector<RuleViolation> EvaluateRules(const TraceStream& stream,
@@ -526,7 +532,7 @@ std::vector<RuleViolation> EvaluateRules(const TraceStream& stream,
                   side_name, rule.id, std::string(rule_kind_str(rule.kind)),
                   rec_idx, rec.line_no, key, rf,
                   "Required field '" + rf + "' has wrong type (expected " + tit->second + ")",
-                  v->type_name(), tit->second});
+                  IsJsonNumber(*v) ? "number" : v->type_name(), tit->second});
             }
           }
           break;

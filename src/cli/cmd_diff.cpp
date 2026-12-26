@@ -68,24 +68,27 @@ int HandleDiffCommand(const std::vector<std::string>& args) {
   }
 
   std::string err;
-  if (!ValidateCommonOutputOptions(out_opts, err)) {
+  const auto base_path = replaydelta::core::PathFromUtf8(positional[0]);
+  const auto cand_path = replaydelta::core::PathFromUtf8(positional[1]);
+  if (!ValidateCommonOutputOptions(out_opts, err,
+          {base_path, cand_path, replaydelta::core::PathFromUtf8(rules_path.value_or(""))})) {
     std::cerr << "Error: " << err << "\n";
     return 2;
   }
   replaydelta::core::TraceStream baseline;
   replaydelta::core::TraceStream candidate;
-  if (!replaydelta::core::LoadTraceFromFile(replaydelta::core::PathFromUtf8(positional[0]), baseline, err)) {
+  if (!replaydelta::core::LoadTraceFromFile(base_path, baseline, err)) {
     std::cerr << "Error: " << err << "\n";
     return 2;
   }
-  if (!replaydelta::core::LoadTraceFromFile(replaydelta::core::PathFromUtf8(positional[1]), candidate, err)) {
+  if (!replaydelta::core::LoadTraceFromFile(cand_path, candidate, err)) {
     std::cerr << "Error: " << err << "\n";
     return 2;
   }
 
   std::vector<replaydelta::core::RuleSpec> rules;
   if (rules_path.has_value()) {
-    if (!replaydelta::core::LoadRulesFromFile(replaydelta::core::PathFromUtf8(*rules_path), rules, err)) {
+    if (!replaydelta::core::LoadRulesFromFile(replaydelta::core::PathFromUtf8(*rules_path), rules, err, &diff_cfg.rules_sha256)) {
       std::cerr << "Error: " << err << "\n";
       return 2;
     }

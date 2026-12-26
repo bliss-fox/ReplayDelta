@@ -1,6 +1,7 @@
 #include "replaydelta/adapters/genesis/genesis_plugin.hpp"
 
 #include "replaydelta/core/util/decimal.hpp"
+#include "replaydelta/core/util/exact_json.hpp"
 #include "replaydelta/core/util/sha256.hpp"
 #include "replaydelta/core/util/utf8_path.hpp"
 
@@ -35,7 +36,7 @@ bool load_json_file(const std::filesystem::path& path,
   }
   const std::string bytes = oss.str();
   out_sha256 = sha256_hex(bytes);
-  out_doc = nlohmann::json::parse(bytes, nullptr, false);
+  out_doc = ParseExactJson(bytes);
   if (out_doc.is_discarded() || !out_doc.is_object()) {
     error = "Invalid JSON object in Genesis world file: " + PathToUtf8(path);
     return false;
@@ -92,22 +93,22 @@ struct ParamScalar {
 int json_type_group(const nlohmann::json& v) noexcept {
   if (v.is_null()) return 0;
   if (v.is_boolean()) return 1;
-  if (v.is_number()) return 2;
+  if (IsJsonNumber(v)) return 2;
   if (v.is_string()) return 3;
   return 4;
 }
 
 std::string canonical_scalar_value(const nlohmann::json& v) {
-  if (v.is_number()) {
+  if (IsJsonNumber(v)) {
     if (auto dec = BigDecimal::FromJsonNumber(v); dec.has_value()) {
       return dec->ToString();
     }
-    return v.dump();
+    return DumpExactJson(v);
   }
   if (v.is_string()) return v.get<std::string>();
   if (v.is_boolean()) return v.get<bool>() ? "true" : "false";
   if (v.is_null()) return "null";
-  return v.dump();
+  return DumpExactJson(v);
 }
 
 // Recursively flattens arbitrary nested JSON objects/arrays into canonical dotted parameter paths.
@@ -138,15 +139,36 @@ void flatten_parameters(const nlohmann::json& node,
 
 std::map<std::string, ParamScalar> extract_record_parameters(const nlohmann::json& rec) {
   std::map<std::string, ParamScalar> params;
-  if (rec.contains("frame") && rec["frame"].is_string()) {
-    params["frame"] = ParamScalar{rec["frame"].get<std::string>(), 3};
-  }
-  for (const char* section : {"design", "geometry", "simulation", "backend", "clock", "parameters"}) {
-    if (rec.contains(section) && (rec[section].is_object() || rec[section].is_array())) {
-      flatten_parameters(rec[section], section, params);
+  for (const char* section : {"design", "geometry", "simulation", "backend", "clock", "parameters", "frame"}) {
+    if (const auto value = rec.find(section); value != rec.end()) {
+      flatten_parameters(*value, section, params);
     }
   }
   return params;
+}
+
+std::string scalar_label(const nlohmann::json& obj, const char* key, const std::string& fallback) {
+  const auto value = obj.find(key);
+  if (value == obj.end() || value->is_null() || value->is_structured()) return fallback;
+  const std::string label = canonical_scalar_value(*value);
+  return label.empty() ? fallback : label;
+}
+
+std::string backend_description(const nlohmann::json& rec) {
+  const auto backend = rec.find("backend");
+  if (backend != rec.end() && backend->is_object()) {
+    return scalar_label(*backend, "name", "genesis") + "-" + scalar_label(*backend, "version", "unknown");
+  }
+  return scalar_label(rec, "backend", "genesis");
+}
+
+std::string clock_description(const nlohmann::json& rec) {
+  const auto clock = rec.find("clock");
+  if (clock != rec.end() && clock->is_object()) {
+    const std::string step = scalar_label(*clock, "actual_step_us", "");
+    if (!step.empty()) return "step_" + step + "us";
+  }
+  return scalar_label(rec, "clock", "recorded");
 }
 
 bool read_optional_string_member(const nlohmann::json& obj,
@@ -275,7 +297,7 @@ bool extract_trajectory_stream(const nlohmann::json& rec,
       TraceRecord tr;
       tr.line_no = idx;
       tr.data = frame;
-      tr.raw_line = frame.dump();
+      tr.raw_line = DumpExactJson(frame);
       out_stream.records.push_back(std::move(tr));
     }
 
@@ -304,7 +326,7 @@ bool extract_trajectory_stream(const nlohmann::json& rec,
     TraceRecord tr;
     tr.line_no = 1;
     tr.data = summary;
-    tr.raw_line = summary.dump();
+    tr.raw_line = DumpExactJson(summary);
     out_stream.records.push_back(std::move(tr));
   }
 
@@ -313,7 +335,7 @@ bool extract_trajectory_stream(const nlohmann::json& rec,
 }
 
 std::optional<BigDecimal> parse_json_decimal(const nlohmann::json& v) {
-  if (v.is_number()) {
+  if (IsJsonNumber(v)) {
     return BigDecimal::FromJsonNumber(v);
   }
   if (v.is_string()) {
@@ -522,32 +544,15 @@ bool GenesisPlugin::CompareWorldRevisions(const GenesisCompareOptions& options,
         {"declared_varied", pd.declared_varied}});
   }
 
-  std::string backend_desc = "genesis";
-  if (base_rec->contains("backend") && (*base_rec)["backend"].is_object()) {
-    const auto& be = (*base_rec)["backend"];
-    const std::string be_name =
-        (be.contains("name") && be["name"].is_string() && !be["name"].get<std::string>().empty())
-            ? be["name"].get<std::string>()
-            : std::string("genesis");
-    const std::string be_ver =
-        (be.contains("version") && be["version"].is_string() && !be["version"].get<std::string>().empty())
-            ? be["version"].get<std::string>()
-            : std::string("unknown");
-    backend_desc = be_name + "-" + be_ver;
-  }
-  std::string clock_desc = "recorded";
-  if (base_rec->contains("clock") && (*base_rec)["clock"].is_object() &&
-      (*base_rec)["clock"].contains("actual_step_us")) {
-    clock_desc = "step_" + (*base_rec)["clock"]["actual_step_us"].dump() + "us";
-  }
-
   rep.metadata["genesis"] = nlohmann::json{
       {"baseline_revision", options.baseline_revision},
       {"candidate_revision", options.candidate_revision},
       {"baseline_status", base_status},
       {"candidate_status", cand_status},
-      {"backend", backend_desc},
-      {"clock", clock_desc},
+      {"backend", backend_description(*base_rec)},
+      {"clock", clock_description(*base_rec)},
+      {"candidate_backend", backend_description(*cand_rec)},
+      {"candidate_clock", clock_description(*cand_rec)},
       {"declared_vary", options.vary_params},
       {"observed_varied_params", varied_observed},
       {"confounded_params", confounded_params},

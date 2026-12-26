@@ -19,6 +19,13 @@ using namespace replaydelta::core;
 
 constexpr uint64_t kMaxJsSafeInt = 9007199254740991ULL;
 
+std::string string_or(const nlohmann::json& obj, const char* key, const std::string& fallback) {
+  const auto value = obj.find(key);
+  if (value == obj.end() || !value->is_string()) return fallback;
+  const auto& text = value->get_ref<const std::string&>();
+  return text.empty() ? fallback : text;
+}
+
 std::string sanitize_run_id(std::string_view raw,
                             std::string_view suffix,
                             std::string_view fallback) {
@@ -124,29 +131,25 @@ bool TraceDeskExporter::Export(const DiffReport& report,
 
   std::string rule_name = "replaydelta_" + mode;
   std::string clock_desc = "logical";
+  std::string cand_rule;
+  std::string cand_clock;
   if (report.metadata.contains("genesis") && report.metadata["genesis"].is_object()) {
     const auto& g = report.metadata["genesis"];
-    if (g.contains("clock") && g["clock"].is_string() && !g["clock"].get<std::string>().empty()) {
-      clock_desc = g["clock"].get<std::string>();
-    } else {
-      clock_desc = "recorded";
+    rule_name = string_or(g, "backend", "genesis");
+    clock_desc = string_or(g, "clock", "recorded");
+    // Older reports only stored one backend and clock for both revisions.
+    cand_rule = string_or(g, "candidate_backend", rule_name);
+    cand_clock = string_or(g, "candidate_clock", clock_desc);
+  } else {
+    const auto baseline_rule = string_or(report.metadata, "baseline_rule", "");
+    if (!baseline_rule.empty()) {
+      rule_name = baseline_rule;
+      clock_desc = "recorded_log_ns";
     }
-    if (g.contains("backend") && g["backend"].is_string() && !g["backend"].get<std::string>().empty()) {
-      rule_name = g["backend"].get<std::string>();
-    } else {
-      rule_name = "genesis";
-    }
-  } else if (report.metadata.contains("baseline_rule") && report.metadata["baseline_rule"].is_string() &&
-             !report.metadata["baseline_rule"].get<std::string>().empty()) {
-    rule_name = report.metadata["baseline_rule"].get<std::string>();
-    clock_desc = "recorded_log_ns";
+    cand_rule = rule_name;
+    cand_clock = clock_desc;
   }
-
-  std::string cand_rule = rule_name;
-  if (report.metadata.contains("candidate_rule") && report.metadata["candidate_rule"].is_string() &&
-      !report.metadata["candidate_rule"].get<std::string>().empty()) {
-    cand_rule = report.metadata["candidate_rule"].get<std::string>();
-  }
+  cand_rule = string_or(report.metadata, "candidate_rule", cand_rule);
 
   const std::string base_input = report.baseline_label.empty() ? "baseline" : report.baseline_label;
   const std::string cand_input = report.candidate_label.empty() ? "candidate" : report.candidate_label;
@@ -228,7 +231,7 @@ bool TraceDeskExporter::Export(const DiffReport& report,
       {"loaded", report.candidate_sha256},
       {"rule", cand_rule},
       {"input", cand_input},
-      {"clock", clock_desc},
+      {"clock", cand_clock},
       {"command", cand_cmd},
       {"kind", mode},
       {"complete", cand_complete},

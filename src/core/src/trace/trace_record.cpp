@@ -1,6 +1,7 @@
 #include "replaydelta/core/trace/trace_record.hpp"
 
 #include "replaydelta/core/util/decimal.hpp"
+#include "replaydelta/core/util/exact_json.hpp"
 #include "replaydelta/core/util/sha256.hpp"
 #include "replaydelta/core/util/utf8_path.hpp"
 
@@ -152,7 +153,7 @@ bool LoadTraceFromString(std::string_view content,
   // Support standard JSON array of objects as well as JSONL.
   if (trimmed.front() == '[') {
     out_stream.was_json_array = true;
-    nlohmann::json parsed = nlohmann::json::parse(trimmed, nullptr, false);
+    nlohmann::json parsed = ParseExactJson(trimmed);
     if (parsed.is_discarded() || !parsed.is_array()) {
       error = "Invalid JSON array trace in '" + out_stream.source_label + "'";
       return false;
@@ -178,7 +179,7 @@ bool LoadTraceFromString(std::string_view content,
       }
       TraceRecord rec;
       rec.line_no = idx;
-      rec.raw_line = item.dump();
+      rec.raw_line = DumpExactJson(item);
       rec.data = item;
       out_stream.records.push_back(std::move(rec));
     }
@@ -193,7 +194,7 @@ bool LoadTraceFromString(std::string_view content,
       ++line_no;
       const std::string_view clean = trim_ws(raw_line);
       if (!clean.empty()) {
-        nlohmann::json parsed = nlohmann::json::parse(clean, nullptr, false);
+        nlohmann::json parsed = ParseExactJson(clean);
         if (parsed.is_discarded() || !parsed.is_object()) {
           error = "Invalid JSON object at line " + std::to_string(line_no) + " in '" +
                   out_stream.source_label + "'";
@@ -255,7 +256,7 @@ std::string SerializeTraceToJsonl(const std::vector<TraceRecord>& records,
         rec.raw_line.find('\r') == std::string::npos) {
       out.append(rec.raw_line);
     } else {
-      out.append(rec.data.dump());
+      out.append(DumpExactJson(rec.data));
     }
     out.push_back('\n');
   }
@@ -278,7 +279,7 @@ std::string SerializeTraceToJsonArray(const std::vector<TraceRecord>& records,
   if (append_end_marker) {
     arr.push_back(nlohmann::json{{"_end", true}, {"count", records.size()}});
   }
-  return arr.dump(2) + "\n";
+  return DumpExactJson(arr, 2) + "\n";
 }
 
 bool WriteTraceToFile(const std::filesystem::path& path,
@@ -378,12 +379,12 @@ std::optional<ScalarKey> ExtractTypedScalarKey(const nlohmann::json& root, std::
     const std::string label = v->get<bool>() ? "true" : "false";
     return ScalarKey{"b:" + label, label};
   }
-  if (v->is_number()) {
+  if (IsJsonNumber(*v)) {
     if (auto dec = BigDecimal::FromJsonNumber(*v); dec.has_value()) {
       const std::string norm = dec->ToString();
       return ScalarKey{"n:" + norm, norm};
     }
-    const std::string raw = v->dump();
+    const std::string raw = DumpExactJson(*v);
     return ScalarKey{"n:" + raw, raw};
   }
   return std::nullopt;
