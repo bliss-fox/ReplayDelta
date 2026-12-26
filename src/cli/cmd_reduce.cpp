@@ -5,6 +5,7 @@
 #define REPLAYDELTA_HAS_ORDERBOOK 1
 #endif
 #if REPLAYDELTA_HAS_ORDERBOOK
+#include "replaydelta/adapters/orderbook/json_codecs.hpp"
 #include "replaydelta/adapters/orderbook/orderbook_runner.hpp"
 #endif
 #include "replaydelta/core/process/external_process.hpp"
@@ -16,7 +17,6 @@
 
 #include <filesystem>
 #include <iostream>
-#include <system_error>
 
 namespace replaydelta::cli {
 
@@ -249,10 +249,6 @@ int HandleReduceCommand(const std::vector<std::string>& args) {
   }
 
   std::string err;
-  if (!ValidateCommonOutputOptions(out_opts, err)) {
-    std::cerr << "Error: " << err << "\n";
-    return 2;
-  }
 
   // Mode 2: OrderBook in-process reduction
   if (orderbook_case.has_value()) {
@@ -295,12 +291,17 @@ int HandleReduceCommand(const std::vector<std::string>& args) {
       std::cerr << "Error: --orderbook-case reduction requires --out-dir <dir>\n";
       return 2;
     }
+    const auto case_file = replaydelta::core::PathFromUtf8(*orderbook_case);
+    const auto out_dir = replaydelta::core::PathFromUtf8(*out_opts.out_dir);
+    replaydelta::adapters::orderbook::CaseManifest manifest;
+    if (!replaydelta::adapters::orderbook::load_case_manifest(case_file, manifest, err) ||
+        !ValidateCommonOutputOptions(out_opts, err, {case_file, manifest.resolved_input_path},
+            {out_dir / "reduced_case.json", out_dir / "reduced_input.mcap"})) {
+      std::cerr << "Error: " << err << "\n";
+      return 2;
+    }
     replaydelta::core::DiffReport report;
-    if (!replaydelta::adapters::orderbook::ReduceOrderBookCase(
-            replaydelta::core::PathFromUtf8(*orderbook_case),
-            replaydelta::core::PathFromUtf8(*out_opts.out_dir),
-            report,
-            err)) {
+    if (!replaydelta::adapters::orderbook::ReduceOrderBookCase(case_file, out_dir, report, err)) {
       std::cerr << "Error: " << err << "\n";
       return 2;
     }
@@ -328,32 +329,32 @@ int HandleReduceCommand(const std::vector<std::string>& args) {
     return 2;
   }
 
+  const auto input_file = replaydelta::core::PathFromUtf8(*input_path);
+  const auto out_file = replaydelta::core::PathFromUtf8(*out_trace_path);
+  if (!ValidateCommonOutputOptions(out_opts, err,
+          {input_file, replaydelta::core::PathFromUtf8(rules_path.value_or(""))}, {out_file})) {
+    std::cerr << "Error: " << err << "\n";
+    return 2;
+  }
   replaydelta::core::TraceStream input_stream;
-  if (!replaydelta::core::LoadTraceFromFile(replaydelta::core::PathFromUtf8(*input_path), input_stream, err)) {
+  if (!replaydelta::core::LoadTraceFromFile(input_file, input_stream, err)) {
     std::cerr << "Error: " << err << "\n";
     return 2;
   }
 
   std::vector<replaydelta::core::RuleSpec> rules;
   if (rules_path.has_value()) {
-    if (!replaydelta::core::LoadRulesFromFile(replaydelta::core::PathFromUtf8(*rules_path), rules, err)) {
+    if (!replaydelta::core::LoadRulesFromFile(replaydelta::core::PathFromUtf8(*rules_path), rules, err, &diff_cfg.rules_sha256)) {
       std::cerr << "Error: " << err << "\n";
       return 2;
     }
   }
 
-  ScratchDirGuard scratch_guard(MakeUniqueScratchDir("replaydelta_reduce"), true);
-  std::error_code ec;
-  std::filesystem::create_directories(scratch_guard.path(), ec);
-  if (ec) {
-    std::cerr << "Error: failed creating scratch directory '"
-              << replaydelta::core::PathToUtf8(scratch_guard.path()) << "': " << ec.message() << "\n";
-    return 2;
-  }
+  ScratchDirGuard scratch_guard(MakeUniqueScratchDir("replaydelta_reduce"));
 
   // Run full input first to capture target failure signature.
   replaydelta::core::DiffReport full_report;
-  if (!run_pair_on_trace_file(replaydelta::core::PathFromUtf8(*input_path), scratch_guard.path(),
+  if (!run_pair_on_trace_file(input_file, scratch_guard.path(),
                               *baseline_cmd, *candidate_cmd, cwd, timeout_ms, diff_cfg, rules,
                               full_report, err)) {
     std::cerr << "Error: baseline/candidate failed on full input: " << err << "\n";
@@ -394,7 +395,6 @@ int HandleReduceCommand(const std::vector<std::string>& args) {
   }
 
   // Write the minimal runnable trace file to --out in original trace format (JSON array or JSONL).
-  const std::filesystem::path out_file = replaydelta::core::PathFromUtf8(*out_trace_path);
   if (!replaydelta::core::WriteTraceToFile(
           out_file, red_res.reduced_records, input_stream.has_end_marker, err, input_stream.was_json_array)) {
     std::cerr << "Error: " << err << "\n";

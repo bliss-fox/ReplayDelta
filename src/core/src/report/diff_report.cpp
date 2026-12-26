@@ -1,5 +1,6 @@
 #include "replaydelta/core/report/diff_report.hpp"
 
+#include "replaydelta/core/util/exact_json.hpp"
 #include "replaydelta/core/util/utf8_path.hpp"
 
 #include <fstream>
@@ -7,7 +8,7 @@
 #include <sstream>
 
 #ifndef REPLAYDELTA_VERSION
-#define REPLAYDELTA_VERSION "0.7.0"
+#define REPLAYDELTA_VERSION "0.7.1"
 #endif
 
 #ifndef REPLAYDELTA_GIT_COMMIT
@@ -390,7 +391,7 @@ bool WriteDiffReportJson(const DiffReport& report,
     return false;
   }
   const std::string body =
-      DiffReportToJson(report).dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
+      DumpExactJson(DiffReportToJson(report), 2) + "\n";
   out.write(body.data(), static_cast<std::streamsize>(body.size()));
   out.flush();
   if (!out.good()) {
@@ -414,7 +415,7 @@ bool ReadDiffReportJson(const std::filesystem::path& path,
     error = "Failed reading report JSON: " + PathToUtf8(path);
     return false;
   }
-  nlohmann::json parsed = nlohmann::json::parse(oss.str(), nullptr, false);
+  nlohmann::json parsed = ParseExactJson(oss.str());
   if (parsed.is_discarded()) {
     error = "Invalid JSON syntax in report file: " + PathToUtf8(path);
     return false;

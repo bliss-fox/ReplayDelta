@@ -2,6 +2,7 @@
 
 #include "replaydelta/adapters/genesis/genesis_plugin.hpp"
 #include "replaydelta/core/trace/rule_engine.hpp"
+#include "replaydelta/core/util/exact_json.hpp"
 #include "replaydelta/core/util/utf8_path.hpp"
 #include "replaydelta/protocols/tracedesk/tracedesk_exporter.hpp"
 
@@ -88,6 +89,198 @@ TEST_CASE("GenesisPlugin compares real falling-plate fixture with causal isolati
   }
 }
 
+TEST_CASE("Genesis detects undeclared scalar settings and exports each revision's backend and clock",
+          "[genesis_tracedesk]") {
+  const auto tmp = make_temp_dir("scalar_config");
+  GenesisCompareOptions opts;
+  opts.baseline_world_json = tmp / "world.json";
+  const nlohmann::json baseline{
+      {"revision", 1}, {"status", "completed"}, {"backend", "cpu"}, {"clock", "fixed"},
+      {"trajectory", nlohmann::json::array({{{"step", 0}, {"x", 2}}})}};
+  auto candidate = baseline;
+  candidate["revision"] = 2;
+  candidate["backend"] = "cuda";
+  auto write_world = [&] {
+    write_json(opts.baseline_world_json, {{"records", nlohmann::json::array({baseline, candidate})}});
+  };
+  write_world();
+
+  std::string err;
+  DiffReport rep;
+  REQUIRE(GenesisPlugin::CompareWorldRevisions(opts, rep, err));
+  CHECK(rep.verdict == Verdict::NotComparable);
+  CHECK(rep.exit_code == 12);
+  CHECK(rep.total_diff_records == 0);
+  CHECK(rep.metadata["genesis"]["parameter_count_baseline"] == 2);
+  CHECK(rep.metadata["genesis"]["confounded_params"] == nlohmann::json::array({"backend"}));
+  CHECK(rep.metadata["genesis"]["parameter_diffs"][0]["baseline"] == "cpu");
+  CHECK(rep.metadata["genesis"]["parameter_diffs"][0]["candidate"] == "cuda");
+
+  opts.vary_params = {"backend"};
+  REQUIRE(GenesisPlugin::CompareWorldRevisions(opts, rep, err));
+  CHECK(rep.verdict == Verdict::Match);
+  CHECK(rep.metadata["genesis"]["observed_varied_params"] == nlohmann::json::array({"backend"}));
+
+  candidate["clock"] = 250;
+  write_world();
+  REQUIRE(GenesisPlugin::CompareWorldRevisions(opts, rep, err));
+  CHECK(rep.verdict == Verdict::NotComparable);
+  CHECK(rep.metadata["genesis"]["confounded_params"] == nlohmann::json::array({"clock"}));
+  // A generic rule label in imported metadata must not shadow the actual candidate backend.
+  rep.metadata["candidate_rule"] = "other";
+  TraceDeskExportResult td;
+  REQUIRE(TraceDeskExporter::Export(rep, tmp / "blocked", td, err));
+  {
+    std::ifstream in(td.runs_json_path, std::ios::binary);
+    const auto doc = nlohmann::json::parse(in);
+    CHECK(doc["closed"] == false);
+    CHECK(doc["runs"][0]["complete"] == false);
+    CHECK(doc["runs"][1]["complete"] == false);
+    CHECK(doc["runs"][0]["rule"] == "cpu");
+    CHECK(doc["runs"][1]["rule"] == "cuda");
+    CHECK(doc["runs"][0]["clock"] == "fixed");
+    CHECK(doc["runs"][1]["clock"] == "250");
+  }
+
+  opts.vary_params.push_back("clock");
+  REQUIRE(GenesisPlugin::CompareWorldRevisions(opts, rep, err));
+  CHECK(rep.verdict == Verdict::Match);
+  // Older reports can lack the per-revision descriptors.
+  rep.metadata["genesis"].erase("candidate_backend");
+  rep.metadata["genesis"]["candidate_clock"] = "";
+  REQUIRE(TraceDeskExporter::Export(rep, tmp / "legacy", td, err));
+  {
+    std::ifstream in(td.runs_json_path, std::ios::binary);
+    const auto doc = nlohmann::json::parse(in);
+    CHECK(doc["closed"] == true);
+    CHECK(doc["runs"][1]["rule"] == "cpu");
+    CHECK(doc["runs"][1]["clock"] == "fixed");
+  }
+
+  std::error_code ec;
+  std::filesystem::remove_all(tmp, ec);
+}
+
+TEST_CASE("Genesis preserves scalar types, nested frame paths and exact numeric values",
+          "[genesis_tracedesk]") {
+  const auto tmp = make_temp_dir("exact_config");
+  GenesisCompareOptions opts;
+  opts.baseline_world_json = tmp / "world.json";
+  {
+    std::ofstream out(opts.baseline_world_json, std::ios::binary);
+    REQUIRE(out.good());
+    out << R"({"records":[
+      {"revision":1,"status":"completed","design":true,"simulation":1.00000000000000001,
+       "geometry":null,"parameters":1,"frame":{"origin":[0,1]},"outputs":{"x":1.00000000000000001}},
+      {"revision":2,"status":"completed","design":"true","simulation":1.00000000000000002,
+       "parameters":"1","frame":{"origin":[0,2]},"outputs":{"x":1.00000000000000002}}
+    ]})";
+  }
+  std::string err;
+  DiffReport rep;
+  REQUIRE(GenesisPlugin::CompareWorldRevisions(opts, rep, err));
+  CHECK(rep.verdict == Verdict::NotComparable);
+  CHECK(rep.metadata["genesis"]["confounded_params"] ==
+        nlohmann::json::array({"design", "frame.origin.1", "geometry", "parameters", "simulation"}));
+  opts.vary_params = {"design", "frame.origin", "geometry", "parameters", "simulation"};
+  REQUIRE(GenesisPlugin::CompareWorldRevisions(opts, rep, err));
+  CHECK(rep.verdict == Verdict::Diff);
+  REQUIRE(rep.first_output_diff.has_value());
+  CHECK(rep.first_output_diff->field_path == "outputs.x");
+  CHECK(rep.first_output_diff->abs_diff == "0.00000000000000001");
+
+  std::error_code ec;
+  std::filesystem::remove_all(tmp, ec);
+}
+
+TEST_CASE("Genesis scopes section names and axis aliases to their intended parameters", "[genesis_tracedesk]") {
+  const auto tmp = make_temp_dir("selector");
+  GenesisCompareOptions opts;
+  opts.baseline_world_json = tmp / "world.json";
+  DiffReport rep;
+  std::string err;
+  auto compare = [&](const nlohmann::json& before, const nlohmann::json& after, const char* selector) {
+    auto a = before;
+    auto b = after;
+    a["revision"] = 1;
+    b["revision"] = 2;
+    a["status"] = b["status"] = "completed";
+    write_json(opts.baseline_world_json, {{"records", nlohmann::json::array({a, b})}});
+    opts.vary_params = {selector};
+    return GenesisPlugin::CompareWorldRevisions(opts, rep, err);
+  };
+  REQUIRE(compare({{"backend", "cpu"}, {"geometry", {{"backend", "v1"}}}},
+                  {{"backend", "cuda"}, {"geometry", {{"backend", "v2"}}}}, "backend"));
+  CHECK(rep.verdict == Verdict::NotComparable);
+  CHECK(rep.metadata["genesis"]["confounded_params"] == nlohmann::json::array({"geometry.backend"}));
+  CHECK(rep.metadata["genesis"]["observed_varied_params"] == nlohmann::json::array({"backend"}));
+  REQUIRE(compare({{"geometry", {{"backend", "v1"}}}}, {{"geometry", {{"backend", "v2"}}}}, "backend"));
+  CHECK(rep.verdict == Verdict::Match);
+
+  REQUIRE(compare({{"frame", {{"gain", {1, 2, 3}}}}}, {{"frame", {{"gain", {9, 2, 3}}}}}, "gain_x"));
+  CHECK(rep.verdict == Verdict::Match);
+  REQUIRE(compare({{"frame", {{"gain", {1, 2, 3, 4}}}}}, {{"frame", {{"gain", {9, 2, 3, 4}}}}}, "gain_x"));
+  CHECK(rep.verdict == Verdict::NotComparable);
+  REQUIRE(compare({{"frame", {{"gain", {{"0", 1}}}}}}, {{"frame", {{"gain", {{"0", 9}}}}}}, "gain_x"));
+  CHECK(rep.verdict == Verdict::NotComparable);
+  CHECK(rep.metadata["genesis"]["confounded_params"] == nlohmann::json::array({"frame.gain.0"}));
+
+  const nlohmann::json object_shape{{"frame", {{"gain", {{"0", 1}, {"1", 2}, {"2", 3}}}}}};
+  const nlohmann::json array_shape{{"frame", {{"gain", {1, 2, 3}}}}};
+  REQUIRE(compare(object_shape, array_shape, "gain_x"));
+  CHECK(rep.verdict == Verdict::NotComparable);
+  CHECK(rep.metadata["genesis"]["confounded_params"] == nlohmann::json::array({"frame.gain"}));
+  REQUIRE(compare(object_shape, array_shape, "frame.gain"));
+  CHECK(rep.verdict == Verdict::Match);
+
+  const nlohmann::json ambiguous{{"parameters", {{"a", {{"b", 1}}}, {"a.b", 2}}}};
+  CHECK_FALSE(compare(ambiguous, ambiguous, "parameters"));
+  CHECK(err.find("parameters.a.b") != std::string::npos);
+  std::error_code ec;
+  std::filesystem::remove_all(tmp, ec);
+}
+
+TEST_CASE("Genesis compares populated trajectories and re-exports exact keyed frames", "[genesis_tracedesk]") {
+  const auto tmp = make_temp_dir("trajectory");
+  GenesisCompareOptions opts;
+  opts.baseline_world_json = tmp / "world.json";
+  {
+    std::ofstream out(opts.baseline_world_json, std::ios::binary);
+    REQUIRE(out.good());
+    out << R"({"records":[
+      {"revision":1,"status":"completed","snapshots":[],"trajectory":[
+        {"t":1.00000000000000001,"x":1e-400},{"t":1.00000000000000002,"x":7}]},
+      {"revision":2,"status":"completed","snapshots":[],"trajectory":[
+        {"t":1.00000000000000002,"x":7},{"t":1.00000000000000001,"x":2e-400}]},
+      {"revision":3,"status":"completed","snapshots":[],"trajectory":[false]}
+    ]})";
+  }
+  DiffReport rep;
+  std::string err;
+  REQUIRE(GenesisPlugin::CompareWorldRevisions(opts, rep, err));
+  CHECK(rep.verdict == Verdict::Diff);
+  CHECK(rep.aligned_record_count == 2);
+  CHECK(rep.total_diff_records == 1);
+  CHECK(rep.metadata["comparison_policy"]["key"] == "t");
+  REQUIRE(rep.first_output_diff.has_value());
+  CHECK(rep.first_output_diff->key == "1.00000000000000001");
+  CHECK(rep.first_output_diff->field_path == "x");
+  TraceDeskExportResult td;
+  REQUIRE(TraceDeskExporter::Export(rep, tmp / "td", td, err));
+  DiffReport reloaded;
+  REQUIRE(ReadDiffReportJson(td.report_json_path, reloaded, err));
+  REQUIRE(reloaded.records.size() == 2);
+  CHECK(DumpExactJson(reloaded.records[0].baseline_json.at("x")) == "1e-400");
+  CHECK(DumpExactJson(reloaded.records[0].candidate_json.at("x")) == "2e-400");
+  CHECK(reloaded.metadata == rep.metadata);
+
+  opts.candidate_revision = 3;
+  CHECK_FALSE(GenesisPlugin::CompareWorldRevisions(opts, rep, err));
+  CHECK(err.find("trajectory element #1") != std::string::npos);
+  std::error_code ec;
+  std::filesystem::remove_all(tmp, ec);
+}
+
 TEST_CASE("GenesisPlugin generalizes to arbitrary non-plate mechanisms and declarative rules", "[genesis_tracedesk]") {
   const auto tmp = make_temp_dir("generic_mech");
   const auto world_path = tmp / "spring_damper_world.json";
@@ -134,6 +327,8 @@ TEST_CASE("GenesisPlugin generalizes to arbitrary non-plate mechanisms and decla
     REQUIRE(GenesisPlugin::CompareWorldRevisions(opts, rep, err));
     CHECK(rep.verdict == Verdict::Diff);
     CHECK(rep.exit_code == 10);
+    CHECK(rep.metadata["genesis"]["backend"] == "CustomPhysics-1.0");
+    CHECK(rep.metadata["genesis"]["candidate_clock"] == "step_1000us");
   }
 
   // 2. With conservation rule on work_j == ke_j + pe_j -> RULE_VIOLATION (exit 11)

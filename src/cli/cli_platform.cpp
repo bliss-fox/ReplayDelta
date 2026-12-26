@@ -1,6 +1,7 @@
 #include "cli_platform.hpp"
 
 #include "replaydelta/core/report/html_report.hpp"
+#include "replaydelta/core/util/exact_json.hpp"
 #include "replaydelta/core/util/utf8_path.hpp"
 #include "replaydelta/protocols/tracedesk/tracedesk_exporter.hpp"
 
@@ -114,7 +115,13 @@ std::filesystem::path MakeUniqueScratchDir(std::string_view prefix) {
 #endif
   const std::string name = std::string(prefix) + "_" + std::to_string(pid) + "_" +
                            std::to_string(stamp) + "_" + std::to_string(seq);
-  return std::filesystem::temp_directory_path() / replaydelta::core::PathFromUtf8(name);
+  const auto dir = std::filesystem::temp_directory_path() / replaydelta::core::PathFromUtf8(name);
+  // ScratchDirGuard must only own a directory created by this invocation.
+  if (!std::filesystem::create_directory(dir)) {
+    throw std::filesystem::filesystem_error("Scratch directory already exists", dir,
+                                            std::make_error_code(std::errc::file_exists));
+  }
+  return dir;
 }
 
 bool TryParseCommonDiffFlag(const std::vector<std::string>& args,
@@ -235,10 +242,95 @@ bool TryParseCommonDiffFlag(const std::vector<std::string>& args,
   return false;
 }
 
-bool ValidateCommonOutputOptions(const CommonOutputOptions& opts, std::string& error) {
+namespace {
+
+// A planned file cannot also serve as a directory for another artifact.
+bool file_paths_overlap(const std::filesystem::path& a, const std::filesystem::path& b) {
+  auto left = a.begin();
+  auto right = b.begin();
+  for (; left != a.end() && right != b.end(); ++left, ++right) {
+#ifdef _WIN32
+    if (CompareStringOrdinal(left->c_str(), -1, right->c_str(), -1, TRUE) != CSTR_EQUAL) return false;
+#else
+    if (*left != *right) return false;
+#endif
+  }
+  return true;
+}
+
+} // namespace
+
+bool ValidateCommonOutputOptions(const CommonOutputOptions& opts,
+                                 std::string& error,
+                                 std::vector<std::filesystem::path> inputs,
+                                 std::vector<std::filesystem::path> extra_outputs) {
+  namespace fs = std::filesystem;
+  using replaydelta::core::PathFromUtf8;
+  using replaydelta::core::PathToUtf8;
   if (opts.html_requested && !opts.out_dir.has_value() && !opts.html_out.has_value()) {
     error = "--html requires --out-dir <dir> or --html-out <file.html>";
     return false;
+  }
+  if (opts.out_dir) {
+    const auto dir = PathFromUtf8(*opts.out_dir);
+    extra_outputs.push_back(dir / "report.json");
+    if (opts.emit_html && !opts.html_out) extra_outputs.push_back(dir / "report.html");
+  }
+  if (opts.html_out) extra_outputs.push_back(PathFromUtf8(*opts.html_out));
+  if (opts.export_tracedesk_dir) {
+    const auto dir = PathFromUtf8(*opts.export_tracedesk_dir);
+    extra_outputs.push_back(dir / "Genesis" / "runs.json");
+    extra_outputs.push_back(dir / "ReplayDelta" / "report.json");
+    extra_outputs.push_back(dir / "ReplayDelta" / "report.html");
+  }
+  if (extra_outputs.empty()) return true;
+
+  // Normalize even as-yet uncreated destinations. For existing files, compare
+  // filesystem identity too, since two different names can be hard links.
+  const auto normalized = [](const fs::path& path) {
+    return fs::weakly_canonical(fs::absolute(path));
+  };
+  for (auto& input : inputs) {
+    if (!input.empty()) input = normalized(input);
+  }
+  const auto input_count = inputs.size();
+  for (const auto& output : extra_outputs) {
+    if (!output.has_filename() || output.filename() == "." || output.filename() == "..") {
+      error = "Expected a file destination, got '" + PathToUtf8(output) + "'";
+      return false;
+    }
+    const auto dest = normalized(output);
+    const bool exists = fs::exists(dest);
+    if (exists && fs::is_directory(dest)) {
+      error = "Output path '" + PathToUtf8(output) + "' conflicts with an existing directory";
+      return false;
+    }
+    if (!exists && fs::is_symlink(output)) {
+      error = "Output path '" + PathToUtf8(output) + "' is a dangling symbolic link";
+      return false;
+    }
+    // Check the nearest existing ancestor before any child can produce partial results.
+    auto parent = dest.parent_path();
+    while (parent.has_relative_path() && !fs::exists(parent) && !fs::is_symlink(parent)) {
+      parent = parent.parent_path();
+    }
+    if (!fs::is_directory(parent)) {
+      error = "Output path '" + PathToUtf8(output) + "' conflicts with non-directory '" + PathToUtf8(parent) + "'";
+      return false;
+    }
+    for (size_t i = 0; i < inputs.size(); ++i) {
+      const auto& other = inputs[i];
+      if (other.empty()) continue;
+      const bool conflict = exists && fs::exists(other)
+          ? fs::equivalent(dest, other)
+          : file_paths_overlap(dest, other) && !(i < input_count && fs::is_directory(other));
+      if (conflict) {
+        error = "Output path '" + PathToUtf8(output) + "' conflicts with " +
+                (i < input_count ? "input" : "another output") + " '" + PathToUtf8(other) + "'";
+        return false;
+      }
+    }
+    inputs.push_back(dest);
   }
   return true;
 }
@@ -297,6 +389,11 @@ bool ExecuteSideCommand(const std::string& side_name,
       }
     }
     std::filesystem::remove(resolved_out, ec);
+    if (ec) {
+      error = side_name + " failed clearing previous output '" +
+              replaydelta::core::PathToUtf8(resolved_out) + "': " + ec.message();
+      return false;
+    }
   }
 
   out_proc = replaydelta::core::RunExternalCommand(spec);
@@ -341,9 +438,6 @@ bool ExecuteSideCommand(const std::string& side_name,
 bool EmitReportArtifacts(const replaydelta::core::DiffReport& report,
                          const CommonOutputOptions& opts,
                          std::string& error) {
-  if (!ValidateCommonOutputOptions(opts, error)) {
-    return false;
-  }
   std::vector<std::string> artifacts;
 
   if (opts.out_dir.has_value()) {
@@ -381,8 +475,7 @@ bool EmitReportArtifacts(const replaydelta::core::DiffReport& report,
   }
 
   if (opts.print_json) {
-    std::cout << replaydelta::core::DiffReportToJson(report).dump(
-                     2, ' ', false, nlohmann::json::error_handler_t::replace)
+    std::cout << replaydelta::core::DumpExactJson(replaydelta::core::DiffReportToJson(report), 2)
               << "\n";
   } else {
     std::cout << replaydelta::core::RenderTerminalSummary(report, artifacts);

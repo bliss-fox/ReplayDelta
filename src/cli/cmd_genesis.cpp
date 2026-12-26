@@ -100,13 +100,14 @@ int HandleGenesisCommand(const std::vector<std::string>& args) {
   }
 
   std::string err;
-  if (!ValidateCommonOutputOptions(out_opts, err)) {
+  if (!ValidateCommonOutputOptions(out_opts, err,
+          {opts.baseline_world_json, opts.candidate_world_json, replaydelta::core::PathFromUtf8(rules_path.value_or(""))})) {
     std::cerr << "Error: " << err << "\n";
     return 2;
   }
   if (rules_path.has_value()) {
     if (!replaydelta::core::LoadRulesFromFile(
-            replaydelta::core::PathFromUtf8(*rules_path), opts.extra_rules, err)) {
+            replaydelta::core::PathFromUtf8(*rules_path), opts.extra_rules, err, &opts.diff_config.rules_sha256)) {
       std::cerr << "Error: " << err << "\n";
       return 2;
     }

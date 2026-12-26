@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ReplayDelta VERSION 0.7.0 LANGUAGES C CXX)
+project(ReplayDelta VERSION 0.7.1 LANGUAGES C CXX)
 
 include(CTest)
 include(GNUInstallDirs)
@@ -92,6 +92,7 @@ endfunction()
 # ---------------------------------------------------------------------------
 add_library(replaydelta_core STATIC
   src/core/src/util/decimal.cpp
+  src/core/src/util/exact_json.cpp
   src/core/src/util/sha256.cpp
   src/core/src/util/utf8_path.cpp
   src/core/src/process/external_process.cpp

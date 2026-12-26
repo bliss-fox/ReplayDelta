@@ -1,4 +1,4 @@
-# ReplayDelta v0.7.0 Design & Data Contracts
+# ReplayDelta v0.7.1 Design & Data Contracts
 
 ## 1. Architecture Overview
 
@@ -62,6 +62,10 @@ Symmetric tolerance predicate:
 
 When neither `abs_tol` nor `rel_tol` is specified, exact decimal equality (`|a - b| == 0`) is required.
 
+The file and CLI readers preserve numeric tokens that cannot round-trip through the standard JSON number representation. `ParseExactJson` keeps those tokens in an internal binary subtype distinct from any JSON string or object. Consumers use `IsJsonNumber` and `BigDecimal::FromJsonNumber`. `DumpExactJson` writes them back as unquoted JSON numbers, including in reduced arrays and reports. The HTML viewer also keeps exact text for values a browser would round. The decimal engine limits significant digits, scale and exponent magnitude to 1,024 each. Invalid or unsupported numbers stop parsing with exit 2.
+
+Explicit input paths are checked through missing and replaced containers. For example, if only one side supplies `ctx.seed`, the first input difference names `ctx.seed` even when the other side omits `ctx`. If neither supplies it, use a `required_fields` rule to enforce presence.
+
 ### 3.3 Declarative Rules (`rules.json`)
 
 Evaluated independently on both baseline and candidate streams. Accepts either `{"rules": [...]}` or a top-level JSON array `[...]`:
@@ -80,12 +84,16 @@ Every rule supports an optional `"when": {"field": "...", "equals": ...}` filter
 
 ## 4. External Process Runner & Runnable Reduction
 
+The CLI checks declared source and destination paths before running children or writing artifacts. It resolves relative paths, checks existing file identity, rejects dangling destination symlinks and checks that planned files can coexist with their parent directories. The check covers paths controlled by ReplayDelta. External programs are responsible for any additional files they open.
+
 - **`ExternalProcess`** (`replaydelta run` / `reduce`): Tokenizes `--baseline-cmd` and `--candidate-cmd` with quote preservation and single-pass `{input}` / `{output}` placeholder expansion before invoking Win32 `CreateProcessW` or POSIX `fork` + `execvp` directly (avoiding shell injection and space-in-path bugs). Both `stdout` and `stderr` pipes are drained asynchronously on dedicated threads to prevent pipe deadlocks, and timeouts forcefully terminate the entire child process tree (Win32 Job Object `TerminateJobObject` / POSIX process group `kill(-pid, SIGKILL)`).
 - **`TraceReducer`** (`replaydelta reduce`): Dependency-aware Zeller `ddmin`. When `--dep-key <field>` is given, records sharing the same scalar key are kept/dropped atomically in chronological order. The minimized trace is written to `--out <minimal.jsonl>` (or `reduced_case.json` + `reduced_input.mcap` for `--orderbook-case`) and re-verified directly on the written file.
 
 ---
 
 ## 5. Unified Report Schema (`rd.report.v2`) & Single-File HTML
+
+Reports produced by `DiffEngine` include `metadata.comparison_policy`. The object records the resolved alignment `key` (null for position), `input_mode` and resolved `input_fields`, `ignore_fields`, `abs_tol`, `rel_tol`, `field_abs_tols`, `field_rel_tols`, `require_end_marker`, `chunk_size`, `max_records_in_report`, `rule_count` and `rules_sha256`. Tolerances are decimal strings, with null for an unset global value. The CLI hashes the exact bytes it parsed, including line endings. The digest is null without a rule file. Older reports may omit the entire object.
 
 - `report.json` follows `schema_version = "rd.report.v2"` containing `tool_version`, `git_commit`, `mode`, `case_id`, `verdict`, `exit_code`, `summary`, `baseline`/`candidate` stats & digests, `not_comparable_reasons`, `first_input_diff`, `first_output_diff`, optional `chunk_summary`, optional `reduction`, `records`, `violations`, and domain `metadata`.
 - **`report.html`**: Zero-dependency single file (inline CSS + Vanilla JS) rendering summary KPIs, Domain Metadata (Genesis parameter diffs, OrderBook engines/rules/exploration scope boundary, Recovery checks), chunk localization, rule violations, and a debounced searchable record timeline with lazy `<details>` raw JSON inspection. Embedded JSON is serialized with UTF-8 replacement and escaped for `<`, `>`, `&`, `U+2028`, and `U+2029` inside `<script id="rd-data" type="application/json">`, and all dynamic DOM nodes use `textContent` to prevent `</script>` breakout or XSS injection.
@@ -104,9 +112,10 @@ Every rule supports an optional `"when": {"field": "...", "equals": ...}` filter
 ### 6.2 Generalized Genesis Plugin
 
 - Loads arbitrary `world_release` JSON documents (`records[]` keyed by `revision`) without mechanism-specific field hardcoding.
-- Recursively flattens `design`, `geometry`, `simulation`, `backend`, `clock`, `parameters`, and `frame` into dotted parameter paths.
-- Matches `--vary` selectors by exact path (`design.hinge.pivot_mm.0`), prefix (`design.hinge.pivot_mm`), leaf name (`stiffness_n_m`), or 3D vector axis alias (`pivot_x_mm`). Undeclared parameter changes suspend comparability (`NOT_COMPARABLE`).
-- Extracts `snapshots` or `trajectory` frames (auto-detecting `time_us`/`step`/`frame_index`/`t` alignment keys) and compares through `DiffEngine` + `RuleEngine`.
+- Recursively flattens `design`, `geometry`, `simulation`, `backend`, `clock`, `parameters`, and `frame` into dotted parameter paths. Two values in one revision that flatten to the same path cause a parse error (exit 2). An object-to-array change at the same path counts as a parameter change even if the child values match.
+- Scalars retain the section name as their path. A change from `"backend":"cpu"` to `"backend":"cuda"` requires `--vary backend`. Per-revision labels are stored in `metadata.genesis` under `backend`, `clock`, `candidate_backend` and `candidate_clock`. TraceDesk falls back to the original labels for older reports.
+- Matches `--vary` selectors by exact path (`design.hinge.pivot_mm.0`), prefix (`design.hinge.pivot_mm`), leaf name (`stiffness_n_m`), or axis alias (`pivot_x_mm`) for arrays of three numbers. A top-level section takes precedence over a leaf of the same name. When both `backend` and `geometry.backend` change, varying both requires `--vary backend,geometry.backend`. Undeclared parameter changes suspend comparability (`NOT_COMPARABLE`).
+- Uses populated `snapshots` first, then `trajectory` if present. A lone empty frame array still represents zero frames. The adapter detects `time_us`/`step`/`frame_index`/`t` alignment keys and compares through `DiffEngine` + `RuleEngine`.
 
 ### 6.3 Lean TraceDesk Export
 

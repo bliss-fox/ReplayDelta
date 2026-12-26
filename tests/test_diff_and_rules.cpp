@@ -4,6 +4,11 @@
 #include "replaydelta/core/trace/rule_engine.hpp"
 #include "replaydelta/core/trace/trace_record.hpp"
 
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+
 using namespace replaydelta::core;
 
 namespace {
@@ -62,6 +67,125 @@ TEST_CASE("DiffEngine handles empty traces, tolerances, ignore paths, and key al
   REQUIRE(rep.first_output_diff.has_value());
   CHECK(rep.first_output_diff->field_path == "price");
   CHECK(rep.first_output_diff->abs_diff == "0.004");
+}
+
+TEST_CASE("JSONL and JSON array decimals retain digits beyond binary64 precision", "[diff_rules]") {
+  const auto b = must_load(R"({"x":1.00000000000000001})", "b.jsonl");
+  const auto c = must_load(R"([{"x":1.00000000000000002}])", "c.json");
+  DiffConfig cfg;
+  cfg.chunk_size = 1;
+  DiffReport rep;
+  std::string err;
+  REQUIRE(DiffEngine::Compare(b, c, cfg, {}, rep, err));
+  CHECK(rep.verdict == Verdict::Diff);
+  REQUIRE(rep.first_output_diff.has_value());
+  CHECK(rep.first_output_diff->baseline_value == "1.00000000000000001");
+  CHECK(rep.first_output_diff->candidate_value == "1.00000000000000002");
+  CHECK(rep.first_output_diff->abs_diff == "0.00000000000000001");
+  REQUIRE(rep.chunk_summary.has_value());
+  REQUIRE(rep.chunk_summary->chunks.size() == 1);
+  const auto& chunk = rep.chunk_summary->chunks.front();
+  CHECK(chunk.baseline_sha256 != chunk.candidate_sha256);
+  CHECK_FALSE(chunk.matched);
+
+  cfg.abs_tol = "1e-17";
+  REQUIRE(DiffEngine::Compare(b, c, cfg, {}, rep, err));
+  CHECK(rep.verdict == Verdict::Match);
+  REQUIRE(rep.chunk_summary.has_value());
+  CHECK(rep.chunk_summary->divergent_chunks == 0);
+  cfg.input_fields = {"x"};
+  REQUIRE(DiffEngine::Compare(b, c, cfg, {}, rep, err));
+  CHECK(rep.verdict == Verdict::NotComparable);
+  REQUIRE(rep.first_input_diff.has_value());
+  CHECK(rep.first_input_diff->abs_diff == "0.00000000000000001");
+  cfg.field_abs_tols["x"] = "1e-17";
+  REQUIRE(DiffEngine::Compare(b, c, cfg, {}, rep, err));
+  CHECK(rep.verdict == Verdict::Match);
+
+  const auto quoted = must_load(R"({"x":"1.00000000000000001"})", "quoted");
+  REQUIRE(DiffEngine::Compare(b, quoted, cfg, {}, rep, err));
+  CHECK(rep.verdict == Verdict::NotComparable);
+  REQUIRE(rep.first_input_diff.has_value());
+  CHECK(rep.first_input_diff->candidate_value == R"("1.00000000000000001")");
+}
+
+TEST_CASE("Adjacent integers beyond uint64 remain distinct keys with canonical chunk digests", "[diff_rules]") {
+  const auto b = must_load(R"([{"id":18446744073709551616},{"id":18446744073709551617},
+                               {"id":"18446744073709551616"}])", "b");
+  const auto c = must_load(R"([{"id":18446744073709551617.0},{"id":1.8446744073709551616e19},
+                               {"id":"18446744073709551616"}])", "c");
+  DiffConfig cfg;
+  DiffReport rep;
+  std::string err;
+  REQUIRE(DiffEngine::Compare(b, c, cfg, {}, rep, err));
+  CHECK(rep.verdict == Verdict::Diff);
+  REQUIRE(rep.first_output_diff.has_value());
+  CHECK(rep.first_output_diff->abs_diff == "1");
+
+  cfg.key_field = "id";
+  cfg.chunk_size = 1;
+  REQUIRE(DiffEngine::Compare(b, c, cfg, {}, rep, err));
+  CHECK(rep.verdict == Verdict::Match);
+  CHECK(rep.aligned_record_count == 3);
+  REQUIRE(rep.chunk_summary.has_value());
+  REQUIRE(rep.chunk_summary->chunks.size() == 3);
+  for (const auto& chunk : rep.chunk_summary->chunks) {
+    CHECK(chunk.baseline_sha256 == chunk.candidate_sha256);
+  }
+}
+
+TEST_CASE("Rule violations keep source steps and disambiguated keys after reordering", "[diff_rules]") {
+  const auto b = must_load(R"([{"id":18446744073709551616,"x":-1},{"id":"18446744073709551616","x":2}])", "b");
+  const auto c = must_load(R"([{"id":"18446744073709551616","x":-1},{"id":18446744073709551616,"x":1}])", "c");
+  DiffConfig cfg;
+  cfg.key_field = "id";
+  RuleSpec rule;
+  rule.kind = RuleKind::NonNegative;
+  rule.field = "x";
+  DiffReport rep;
+  std::string err;
+  REQUIRE(DiffEngine::Compare(b, c, cfg, {rule}, rep, err));
+  CHECK(rep.verdict == Verdict::RuleViolation);
+  REQUIRE(rep.records.size() == 2);
+  REQUIRE(rep.violations.size() == 2);
+  CHECK(rep.violations[0].key == rep.records[0].key);
+  CHECK(rep.violations[1].key == rep.records[1].key);
+  CHECK(rep.violations[0].key != rep.violations[1].key);
+  CHECK(rep.violations[1].record_index == 1);
+  CHECK(rep.violations[1].line_no == rep.records[1].candidate_line);
+}
+
+TEST_CASE("Rule files preserve numeric bounds, exact when conditions and JSON number types", "[diff_rules]") {
+  const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  const auto path = std::filesystem::temp_directory_path() / ("rd_exact_rules_" + std::to_string(stamp) + ".json");
+  {
+    std::ofstream file(path);
+    file << R"([
+      {"id":"range","kind":"bounds","field":"x","min":1.00000000000000001,"max":1.00000000000000002},
+      {"id":"gate","kind":"non_negative","field":"y","when":{"field":"x","equals":1.00000000000000002}},
+      {"id":"type","kind":"required_fields","fields":["x"],"types":{"x":"number"}}
+    ])";
+  }
+  std::vector<RuleSpec> rules;
+  std::string err;
+  const bool loaded = LoadRulesFromFile(path, rules, err);
+  std::filesystem::remove(path);
+  INFO(err);
+  REQUIRE(loaded);
+  const auto trace = must_load(R"([
+    {"x":1,"y":-1}, {"x":1.00000000000000001,"y":-1}, {"x":100000000000000002e-17,"y":-1},
+    {"x":1.00000000000000003,"y":-1}, {"x":"1.00000000000000002","y":-1}
+  ])", "trace");
+  const auto violations = EvaluateRules(trace, "candidate", rules);
+  REQUIRE(violations.size() == 4);
+  CHECK(violations[0].rule_id == "range");
+  CHECK(violations[0].record_index == 1);
+  CHECK(violations[1].rule_id == "range");
+  CHECK(violations[1].observed_value == "1.00000000000000003");
+  CHECK(violations[2].rule_id == "gate");
+  CHECK(violations[2].record_index == 3);
+  CHECK(violations[3].rule_id == "type");
+  CHECK(violations[3].record_index == 5);
 }
 
 TEST_CASE("DiffEngine separates input mismatches, truncation, and chunk digests", "[diff_rules]") {
@@ -305,6 +429,93 @@ TEST_CASE("Stage 2A P1: input/output tolerance isolation and array/prefix field 
     CHECK(rep.first_output_diff->field_path == "com_m.0");
     CHECK(rep.first_output_diff->tolerance == "abs=0.001");
   }
+}
+
+TEST_CASE("Nested input fields retain their attribution when an ancestor disappears or changes type", "[diff_rules]") {
+  const auto baseline = must_load(R"({"ctx":{"seed":1},"y":5})", "b");
+  DiffConfig cfg;
+  cfg.input_fields = {"ctx.seed"};
+  cfg.field_abs_tols["ctx.seed"] = "10";
+  DiffReport rep;
+  std::string err;
+
+  for (const auto* data : {R"({"y":5})", R"({"ctx":null,"y":5})", R"({"ctx":7,"y":5})",
+                           R"({"ctx":[],"y":5})", R"({"ctx":{},"y":5})"}) {
+    CAPTURE(data);
+    const auto candidate = must_load(data, "c");
+    REQUIRE(DiffEngine::Compare(baseline, candidate, cfg, {}, rep, err));
+    CHECK(rep.verdict == Verdict::NotComparable);
+    CHECK(rep.exit_code == 12);
+    REQUIRE(rep.first_input_diff.has_value());
+    CHECK(rep.first_input_diff->field_path == "ctx.seed");
+    CHECK(rep.first_input_diff->baseline_value == "1");
+    CHECK(rep.first_input_diff->candidate_value == "<missing>");
+    CHECK_FALSE(rep.first_output_diff.has_value());
+    CHECK(rep.total_field_diffs == 1);
+
+    REQUIRE(DiffEngine::Compare(candidate, baseline, cfg, {}, rep, err));
+    REQUIRE(rep.first_input_diff.has_value());
+    CHECK(rep.first_input_diff->baseline_value == "<missing>");
+    CHECK(rep.first_input_diff->candidate_value == "1");
+  }
+
+  // An absent array element can contain both an input and an unrelated output.
+  cfg.input_fields = {"runs.1.ctx.seed"};
+  const auto runs = must_load(R"({"runs":[{},{"ctx":{"seed":1,"score":3}}]})", "b");
+  const auto shorter = must_load(R"({"runs":[{}]})", "c");
+  REQUIRE(DiffEngine::Compare(runs, shorter, cfg, {}, rep, err));
+  CHECK(rep.verdict == Verdict::NotComparable);
+  REQUIRE(rep.first_input_diff.has_value());
+  CHECK(rep.first_input_diff->field_path == "runs.1.ctx.seed");
+  REQUIRE(rep.first_output_diff.has_value());
+  CHECK(rep.first_output_diff->field_path == "runs.1.ctx.score");
+
+  // Neither side supplies the declared input, so losing only a sibling remains an output diff.
+  const auto scores = must_load(R"({"runs":[{},{"ctx":{"score":3}}]})", "b");
+  REQUIRE(DiffEngine::Compare(scores, shorter, cfg, {}, rep, err));
+  CHECK(rep.verdict == Verdict::Diff);
+  CHECK_FALSE(rep.first_input_diff.has_value());
+
+  cfg.ignore_fields = {"runs.1.ctx.seed"};
+  REQUIRE(DiffEngine::Compare(runs, shorter, cfg, {}, rep, err));
+  CHECK(rep.verdict == Verdict::Diff);
+  CHECK_FALSE(rep.first_input_diff.has_value());
+  cfg.ignore_fields = {"runs.1"};
+  REQUIRE(DiffEngine::Compare(runs, shorter, cfg, {}, rep, err));
+  CHECK(rep.verdict == Verdict::Match);
+
+  cfg.ignore_fields.clear();
+  cfg.input_fields = {"ctx.area.seed.id"};
+  const auto dotted_key = must_load(R"({"ctx":{"area":{"seed.id":1,"score":3}}})", "b");
+  const auto absent = must_load("{}", "c");
+  REQUIRE(DiffEngine::Compare(dotted_key, absent, cfg, {}, rep, err));
+  CHECK(rep.verdict == Verdict::NotComparable);
+  REQUIRE(rep.first_input_diff.has_value());
+  CHECK(rep.first_input_diff->field_path == "ctx.area.seed.id");
+  REQUIRE(rep.first_output_diff.has_value());
+  CHECK(rep.first_output_diff->field_path == "ctx.area.score");
+}
+
+TEST_CASE("An oversized chunk still covers the full trace", "[diff_rules]") {
+  const auto baseline = must_load("{\"x\":1}\n{\"x\":2}\n", "b");
+  const auto candidate = must_load("{\"x\":1}\n{\"x\":3}\n", "c");
+  DiffConfig cfg;
+  cfg.chunk_size = std::numeric_limits<size_t>::max();
+  cfg.max_records_in_report = 0;
+  DiffReport report;
+  std::string err;
+  REQUIRE(DiffEngine::Compare(baseline, candidate, cfg, {}, report, err));
+  CHECK(report.verdict == Verdict::Diff);
+  CHECK(report.records.empty());
+  CHECK(report.records_truncated);
+  const auto& policy = report.metadata.at("comparison_policy");
+  CHECK(policy.at("chunk_size") == cfg.chunk_size);
+  CHECK(policy.at("max_records_in_report") == 0);
+  REQUIRE(report.chunk_summary.has_value());
+  REQUIRE(report.chunk_summary->chunks.size() == 1);
+  CHECK(report.chunk_summary->chunks.front().start_record == 1);
+  CHECK(report.chunk_summary->chunks.front().end_record == 2);
+  CHECK(report.chunk_summary->divergent_chunks == 1);
 }
 
 TEST_CASE("Stage 2A P1: clean dropped/extra records return DIFF while truncation stays NOT_COMPARABLE", "[diff_rules]") {

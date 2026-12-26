@@ -12,7 +12,7 @@
 #include <vector>
 
 #ifndef REPLAYDELTA_VERSION
-#define REPLAYDELTA_VERSION "0.7.0"
+#define REPLAYDELTA_VERSION "0.7.1"
 #endif
 
 #ifndef REPLAYDELTA_GIT_COMMIT

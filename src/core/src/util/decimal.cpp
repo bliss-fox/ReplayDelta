@@ -1,4 +1,5 @@
 #include "replaydelta/core/util/decimal.hpp"
+#include "replaydelta/core/util/exact_json.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -247,10 +248,10 @@ std::optional<BigDecimal> BigDecimal::Parse(std::string_view text) {
 }
 
 std::optional<BigDecimal> BigDecimal::FromJsonNumber(const nlohmann::json& value) {
-  if (!value.is_number()) {
+  if (!IsJsonNumber(value)) {
     return std::nullopt;
   }
-  return Parse(value.dump());
+  return Parse(DumpExactJson(value));
 }
 
 BigDecimal BigDecimal::Abs() const {

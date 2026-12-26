@@ -74,6 +74,8 @@ Key options:
 - `--require-end-marker` — fail closed with `NOT_COMPARABLE` when `{"_end":true}` is missing
 - `--out-dir <dir>` / `--html` / `--no-html` / `--html-out <file.html>` / `--export-tracedesk <dir>` / `--json`
 
+Reports from the generic comparison engine record alignment, input fields, tolerances, ignored fields, completion checks and the rules file digest in `metadata.comparison_policy`. A missing declared input on one side returns exit 12 even if the whole parent object is absent.
+
 ### 2. `run` — Execute & Compare Real External Programs
 
 ```bash
@@ -85,6 +87,8 @@ Key options:
 ```
 
 If `{output}` is omitted, each command's `stdout` is parsed directly as a JSONL/JSON trace. Supports all `diff` options (`--key`, `--tol`, `--rules`, `--ignore`, `--out-dir`, `--html`, etc.).
+
+Keep source files separate from generated outputs. With `--out-dir`, a command using `{output}` writes to `baseline_output.jsonl` or `candidate_output.jsonl` in that directory. ReplayDelta checks both destinations before starting either program and returns exit 2 on a conflict.
 
 ### 3. `reduce` — Runnable Trace Minimization
 
@@ -141,7 +145,7 @@ Recursively extracts arbitrary parameters (`design`, `geometry`, `simulation`, `
   --out-dir out/tracedesk
 ```
 
-Writes `Genesis/runs.json` (`schema: 1`, `closed: true`), `ReplayDelta/report.json`, and `ReplayDelta/report.html`.
+Writes `Genesis/runs.json` (schema 1), `ReplayDelta/report.json`, and `ReplayDelta/report.html`. The manifest sets `closed` to true only for complete, comparable runs.
 
 ---
 

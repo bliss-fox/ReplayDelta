@@ -2,6 +2,7 @@
 
 #include "replaydelta/core/process/external_process.hpp"
 #include "replaydelta/core/trace/trace_record.hpp"
+#include "replaydelta/core/util/sha256.hpp"
 #include "replaydelta/core/util/utf8_path.hpp"
 
 #include <nlohmann/json.hpp>
@@ -49,6 +50,169 @@ std::string read_text_file(const std::filesystem::path& p) {
 
 } // namespace
 
+TEST_CASE("MATCH reports distinguish tolerance from ignored fields", "[cli_smoke]") {
+  const auto demo = src_path("cases/generic_jsonl_demo");
+  const auto cmd = "diff \"" + PathToUtf8(demo / "baseline.jsonl") + "\" \"" +
+                   PathToUtf8(demo / "candidate.jsonl") + "\" --json ";
+  const auto tolerated = run_cli(cmd + "--tol 2");
+  const auto ignored = run_cli(cmd + "--ignore temp_c,ke_j");
+  REQUIRE(tolerated.exit_code == 0);
+  REQUIRE(ignored.exit_code == 0);
+  const auto a = nlohmann::json::parse(tolerated.stdout_text);
+  const auto b = nlohmann::json::parse(ignored.stdout_text);
+  REQUIRE(a.at("verdict") == "MATCH");
+  REQUIRE(b.at("verdict") == "MATCH");
+  const auto& tol_policy = a.at("metadata").at("comparison_policy");
+  const auto& ignore_policy = b.at("metadata").at("comparison_policy");
+  CHECK(tol_policy.at("key").is_null());
+  CHECK(tol_policy.at("input_mode") == "auto");
+  CHECK(tol_policy.at("input_fields") == nlohmann::json::array({"input"}));
+  CHECK(tol_policy.at("abs_tol") == "2");
+  CHECK(tol_policy.at("rel_tol").is_null());
+  CHECK(tol_policy.at("ignore_fields") == nlohmann::json::array());
+  CHECK(tol_policy.at("rules_sha256").is_null());
+  CHECK(tol_policy.at("rule_count") == 0);
+  CHECK(ignore_policy.at("abs_tol").is_null());
+  CHECK(ignore_policy.at("ignore_fields") == nlohmann::json::array({"temp_c", "ke_j"}));
+}
+
+TEST_CASE("CLI preflights all output paths before executing either command", "[cli_smoke]") {
+  const auto tmp = make_temp_dir("collisions");
+  const std::string trace = "{\"val\":3,\"trigger\":true}\n{\"_end\":true,\"count\":1}\n";
+  const auto input = tmp / "candidate_output.jsonl";
+  std::ofstream(input, std::ios::binary) << trace;
+  const std::string rules = R"([{"kind":"non_negative","field":"val"}])";
+  std::ofstream(tmp / "rules.json", std::ios::binary) << rules;
+
+  const std::string dummy = std::string(REPLAYDELTA_DUMMY_PATH);
+  const std::string commands =
+      " --baseline-cmd \"'" + dummy + "' --in {input} --out {output} --mode match\""
+      " --candidate-cmd \"'" + dummy + "' --in {input} --out {output} --mode diverge\"";
+  auto invoke = [&](const std::string& args) {
+    ExternalProcessSpec spec;
+    spec.working_dir = tmp;
+    spec.command_template = "\"" + std::string(REPLAYDELTA_CLI_PATH) + "\" " + args;
+    spec.timeout_ms = 30000;
+    return RunExternalCommand(spec);
+  };
+  auto reject = [&](const std::string& args) {
+    INFO(args);
+    const auto res = invoke(args);
+    REQUIRE(res.launched);
+    CHECK(res.exit_code == 2);
+    CHECK(res.stderr_text.find("conflicts with") != std::string::npos);
+    CHECK(read_text_file(input) == trace);
+    CHECK(read_text_file(tmp / "rules.json") == rules);
+    CHECK_FALSE(std::filesystem::exists(tmp / "report.json"));
+  };
+
+  // A candidate-only conflict must prevent even the baseline child from writing.
+  reject("run --input ./candidate_output.jsonl --out-dir ." + commands);
+  CHECK_FALSE(std::filesystem::exists(tmp / "baseline_output.jsonl"));
+
+  // A directory in a generated file slot must survive even if it is empty.
+  std::filesystem::create_directories(tmp / "reserved" / "candidate_output.jsonl");
+  reject("run --input candidate_output.jsonl --out-dir reserved" + commands);
+  CHECK(std::filesystem::is_directory(tmp / "reserved" / "candidate_output.jsonl"));
+  CHECK_FALSE(std::filesystem::exists(tmp / "reserved" / "baseline_output.jsonl"));
+
+  // Detect file/directory conflicts in either order before any outputs exist.
+  reject("run --input candidate_output.jsonl --out-dir nested"
+         " --html-out nested/baseline_output.jsonl/child.htm" + commands);
+  CHECK_FALSE(std::filesystem::exists(tmp / "nested"));
+  reject("reduce --input candidate_output.jsonl --out minimal --out-dir minimal/reports" + commands);
+  CHECK_FALSE(std::filesystem::exists(tmp / "minimal"));
+  reject("diff candidate_output.jsonl candidate_output.jsonl --out-dir . --html-out candidate_output.jsonl/child.htm");
+  reject("diff candidate_output.jsonl candidate_output.jsonl --out-dir . --html-out report.json/child.htm");
+  reject("diff candidate_output.jsonl candidate_output.jsonl --out-dir . --html-out bundle --export-tracedesk bundle");
+  CHECK_FALSE(std::filesystem::exists(tmp / "bundle"));
+
+  std::filesystem::create_hard_link(input, tmp / "linked.jsonl");
+  reject("run --input linked.jsonl --out-dir ." + commands);
+  CHECK_FALSE(std::filesystem::exists(tmp / "baseline_output.jsonl"));
+  CHECK(std::filesystem::equivalent(input, tmp / "linked.jsonl"));
+  reject("reduce --input candidate_output.jsonl --out linked.jsonl" + commands);
+  reject("reduce --input candidate_output.jsonl --rules rules.json --out rules.json" + commands);
+  reject("reduce --input candidate_output.jsonl --out ./report.json --out-dir ." + commands);
+#ifdef _WIN32
+  reject("reduce --input candidate_output.jsonl --out REPORT.JSON --out-dir ." + commands);
+#else
+  std::filesystem::create_symlink("candidate_output.jsonl", tmp / "alias.jsonl");
+  reject("reduce --input candidate_output.jsonl --out alias.jsonl" + commands);
+  std::filesystem::create_symlink("report.json", tmp / "dangling.jsonl");
+  const auto dangling = invoke("reduce --input candidate_output.jsonl --out dangling.jsonl --out-dir ." + commands);
+  CHECK(dangling.exit_code == 2);
+  CHECK(dangling.stderr_text.find("dangling symbolic link") != std::string::npos);
+  CHECK_FALSE(std::filesystem::exists(tmp / "report.json"));
+#endif
+#if REPLAYDELTA_HAS_RECOVERY
+  reject("orderbook recover --out-dir . --html-out hundred_before.db");
+  const auto journal = tmp / "hundred_before.db-journal";
+  std::ofstream(journal, std::ios::binary) << trace;
+  reject("orderbook recover --out-dir . --case hundred_before.db-journal");
+  CHECK(read_text_file(journal) == trace);
+  CHECK_FALSE(std::filesystem::exists(tmp / "hundred_before.db"));
+#endif
+  reject("diff candidate_output.jsonl linked.jsonl --rules rules.json --out-dir . --html-out rules.json");
+  reject("genesis --world candidate_output.jsonl --html-out linked.jsonl");
+  std::filesystem::create_directory(tmp / "ReplayDelta");
+  std::filesystem::create_hard_link(input, tmp / "ReplayDelta" / "report.json");
+  reject("export-tracedesk --report candidate_output.jsonl --out-dir .");
+  reject("diff candidate_output.jsonl linked.jsonl --export-tracedesk .");
+  CHECK_FALSE(std::filesystem::exists(tmp / "Genesis"));
+
+  const auto scratch = invoke("run --input candidate_output.jsonl" + commands);
+  REQUIRE(scratch.launched);
+  CHECK(scratch.exit_code == 10);
+  CHECK_FALSE(std::filesystem::exists(tmp / "baseline_output.jsonl"));
+  CHECK(read_text_file(input) == trace);
+
+  // With stdout-only commands, the similarly named input is a valid source.
+  const auto ok = invoke("run --input candidate_output.jsonl --out-dir ."
+                         " --baseline-cmd \"'" + dummy + "' --in {input}\""
+                         " --candidate-cmd \"'" + dummy + "' --in {input}\"");
+  REQUIRE(ok.launched);
+  CHECK(ok.exit_code == 0);
+  CHECK(std::filesystem::exists(tmp / "report.json"));
+  CHECK(read_text_file(input) == trace);
+  std::error_code ec;
+  std::filesystem::remove_all(tmp, ec);
+}
+
+#if REPLAYDELTA_HAS_ORDERBOOK
+TEST_CASE("OrderBook reports and reductions protect the source MCAP", "[cli_smoke]") {
+  const auto tmp = make_temp_dir("archive_collision");
+  const auto source = src_path("cases/four_orders_reordered");
+  const auto manifest = tmp / "case.json";
+  const auto archive = tmp / "orders_reordered.mcap";
+  std::filesystem::copy_file(source / manifest.filename(), manifest);
+  std::filesystem::copy_file(source / archive.filename(), archive);
+  const auto original = read_text_file(archive);
+  REQUIRE_FALSE(original.empty());
+
+  const auto compare = run_cli("orderbook compare --case \"" + PathToUtf8(manifest) +
+                               "\" --out-dir \"" + PathToUtf8(tmp) +
+                               "\" --html-out \"" + PathToUtf8(archive) + "\"");
+  REQUIRE(compare.launched);
+  CHECK(compare.exit_code == 2);
+  CHECK(compare.stderr_text.find("conflicts with") != std::string::npos);
+  REQUIRE(read_text_file(archive) == original);
+  CHECK_FALSE(std::filesystem::exists(tmp / "report.json"));
+
+  std::filesystem::create_hard_link(archive, tmp / "reduced_input.mcap");
+  const auto reduce = run_cli("reduce --orderbook-case \"" + PathToUtf8(manifest) +
+                              "\" --out-dir \"" + PathToUtf8(tmp) + "\"");
+  REQUIRE(reduce.launched);
+  CHECK(reduce.exit_code == 2);
+  CHECK(reduce.stderr_text.find("conflicts with") != std::string::npos);
+  CHECK(read_text_file(archive) == original);
+  CHECK_FALSE(std::filesystem::exists(tmp / "reduced_case.json"));
+  CHECK_FALSE(std::filesystem::exists(tmp / "report.json"));
+  std::error_code ec;
+  std::filesystem::remove_all(tmp, ec);
+}
+#endif
+
 TEST_CASE("CLI smoke covers --version, diff, run, reduce, orderbook, genesis, export-tracedesk", "[cli_smoke]") {
   const auto tmp = make_temp_dir("all");
 
@@ -57,7 +221,7 @@ TEST_CASE("CLI smoke covers --version, diff, run, reduce, orderbook, genesis, ex
     const auto res = run_cli("--version");
     REQUIRE(res.launched);
     CHECK(res.exit_code == 0);
-    CHECK(res.stdout_text.find("ReplayDelta 0.7.0") != std::string::npos);
+    CHECK(res.stdout_text.find("ReplayDelta " REPLAYDELTA_VERSION) != std::string::npos);
   }
 
   // 2. diff on generic_jsonl_demo with rules -> RULE_VIOLATION (11) + HTML report
@@ -73,10 +237,19 @@ TEST_CASE("CLI smoke covers --version, diff, run, reduce, orderbook, genesis, ex
     CHECK(is_clean_ascii_text(res.stdout_text));
     CHECK(std::filesystem::exists(out_dir / "report.json"));
     CHECK(std::filesystem::exists(out_dir / "report.html"));
+    const auto report = nlohmann::json::parse(read_text_file(out_dir / "report.json"));
+    const auto& policy = report.at("metadata").at("comparison_policy");
+    const auto rules_bytes = read_text_file(src_path("cases/generic_jsonl_demo/rules.json"));
+    CHECK(policy.at("rules_sha256") == sha256_hex(rules_bytes));
+    CHECK(policy.at("rule_count") == 5);
   }
 
   // 3. run external commands via dummy_target (diverge -> exit 10)
   const auto run_input = tmp / "run_in.jsonl";
+  const auto run_rules = tmp / "run_rules.json";
+  const std::string rule_bytes = "[{\"id\":\"positive\",\"kind\":\"non_negative\",\"field\":\"val\"}]\r\n";
+  std::ofstream(run_rules, std::ios::binary) << rule_bytes;
+  const auto policy_flags = " --json --rules \"" + PathToUtf8(run_rules) + "\" --input-fields val --key seq";
   {
     TraceStream s;
     std::string err;
@@ -93,9 +266,16 @@ TEST_CASE("CLI smoke covers --version, diff, run, reduce, orderbook, genesis, ex
     const auto res = run_cli(
         "run --input \"" + PathToUtf8(run_input) + "\"" +
         " --baseline-cmd \"'" + dummy + "' --in {input} --mode match\"" +
-        " --candidate-cmd \"'" + dummy + "' --in {input} --mode diverge\"");
+        " --candidate-cmd \"'" + dummy + "' --in {input} --mode diverge\"" + policy_flags);
     REQUIRE(res.launched);
     CHECK(res.exit_code == 10);
+    const auto report = nlohmann::json::parse(res.stdout_text);
+    const auto& policy = report.at("metadata").at("comparison_policy");
+    CHECK(policy.at("key") == "seq");
+    CHECK(policy.at("input_mode") == "explicit");
+    CHECK(policy.at("input_fields") == nlohmann::json::array({"val"}));
+    CHECK(policy.at("rules_sha256") == sha256_hex(rule_bytes));
+    CHECK(policy.at("rule_count") == 1);
   }
 
   // 4. reduce writes runnable minimal.jsonl (4 -> 2 lines) and re-runs cleanly
@@ -106,10 +286,15 @@ TEST_CASE("CLI smoke covers --version, diff, run, reduce, orderbook, genesis, ex
         "reduce --input \"" + PathToUtf8(run_input) + "\"" +
         " --baseline-cmd \"'" + dummy + "' --in {input} --mode match\"" +
         " --candidate-cmd \"'" + dummy + "' --in {input} --mode diverge\"" +
-        " --dep-key entity --out \"" + PathToUtf8(min_file) + "\"");
+        " --dep-key entity --out \"" + PathToUtf8(min_file) + "\"" + policy_flags);
     REQUIRE(res.launched);
     CHECK(res.exit_code == 10);
     REQUIRE(std::filesystem::exists(min_file));
+    const auto report = nlohmann::json::parse(res.stdout_text);
+    const auto& policy = report.at("metadata").at("comparison_policy");
+    CHECK(policy.at("key") == "seq");
+    CHECK(policy.at("rules_sha256") == sha256_hex(rule_bytes));
+    CHECK(policy.at("rule_count") == 1);
 
     TraceStream min_s;
     std::string err;
@@ -167,12 +352,21 @@ TEST_CASE("CLI smoke covers --version, diff, run, reduce, orderbook, genesis, ex
   {
     const auto gen_out = tmp / "gen_out";
     const auto td_out = tmp / "td_out";
+    const auto gen_rules = tmp / "gen_rules.json";
+    const std::string gen_rule_bytes = R"([{"id":"time","kind":"non_negative","field":"time_us"}])";
+    std::ofstream(gen_rules, std::ios::binary) << gen_rule_bytes;
     const auto gen_res = run_cli(
         "genesis --world \"" + PathToUtf8(src_path("cases/genesis_plate_pivot/genesis_world_run.json")) + "\"" +
-        " --baseline-rev 1 --candidate-rev 2 --vary pivot_x_mm --out-dir \"" + PathToUtf8(gen_out) + "\"");
+        " --baseline-rev 1 --candidate-rev 2 --vary pivot_x_mm --out-dir \"" + PathToUtf8(gen_out) +
+        "\" --rules \"" + PathToUtf8(gen_rules) + "\"");
     REQUIRE(gen_res.launched);
     CHECK(gen_res.exit_code == 10);
     REQUIRE(std::filesystem::exists(gen_out / "report.json"));
+    const auto gen = nlohmann::json::parse(read_text_file(gen_out / "report.json"));
+    const auto& policy = gen.at("metadata").at("comparison_policy");
+    CHECK(policy.at("key") == "time_us");
+    CHECK(policy.at("rules_sha256") == sha256_hex(gen_rule_bytes));
+    CHECK(policy.at("rule_count") == 1);
 
     const auto exp_res = run_cli(
         "export-tracedesk --report \"" + PathToUtf8(gen_out / "report.json") +
@@ -181,6 +375,8 @@ TEST_CASE("CLI smoke covers --version, diff, run, reduce, orderbook, genesis, ex
     CHECK(exp_res.exit_code == 0);
     CHECK(std::filesystem::exists(td_out / "Genesis" / "runs.json"));
     CHECK(std::filesystem::exists(td_out / "ReplayDelta" / "report.html"));
+    const auto exported = nlohmann::json::parse(read_text_file(td_out / "ReplayDelta" / "report.json"));
+    CHECK(exported.at("metadata").at("comparison_policy") == policy);
   }
 
   // 7. Unknown command and CLI validation edge cases -> exit 2
@@ -445,6 +641,7 @@ TEST_CASE("CLI smoke covers --version, diff, run, reduce, orderbook, genesis, ex
     const auto r1 = run_cli(
         "diff \"" + PathToUtf8(b_path) + "\" \"" + PathToUtf8(c_path) + "\""
         " --key id --tol 1.0 --ignore noise --chunk-size 1 --require-end-marker"
+        " --rel-tol 0.01 --field-tol val=0.5 --field-rel-tol val=0.001"
         " --json --no-html --out-dir \"" + PathToUtf8(nohtml_dir) + "\""
         " --export-tracedesk \"" + PathToUtf8(td_diff_dir) + "\"");
     REQUIRE(r1.launched);
@@ -453,6 +650,12 @@ TEST_CASE("CLI smoke covers --version, diff, run, reduce, orderbook, genesis, ex
     REQUIRE_FALSE(j1.is_discarded());
     CHECK(j1["verdict"] == "MATCH");
     CHECK(j1["chunk_summary"]["chunk_size"] == 1);
+    const auto& policy = j1.at("metadata").at("comparison_policy");
+    CHECK(policy.at("require_end_marker") == true);
+    CHECK(policy.at("chunk_size") == 1);
+    CHECK(policy.at("rel_tol") == "0.01");
+    CHECK(policy.at("field_abs_tols").at("val") == "0.5");
+    CHECK(policy.at("field_rel_tols").at("val") == "0.001");
     CHECK(std::filesystem::exists(nohtml_dir / "report.json"));
     CHECK_FALSE(std::filesystem::exists(nohtml_dir / "report.html"));
     CHECK(std::filesystem::exists(td_diff_dir / "Genesis" / "runs.json"));

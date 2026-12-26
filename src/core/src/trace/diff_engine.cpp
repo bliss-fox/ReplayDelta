@@ -1,6 +1,7 @@
 #include "replaydelta/core/trace/diff_engine.hpp"
 
 #include "replaydelta/core/util/decimal.hpp"
+#include "replaydelta/core/util/exact_json.hpp"
 #include "replaydelta/core/util/sha256.hpp"
 
 #include <algorithm>
@@ -186,7 +187,19 @@ std::string format_tol_desc(const std::optional<BigDecimal>& abs_tol,
 
 std::string json_scalar_preview(const nlohmann::json& v, bool quote_strings = false) {
   if (v.is_string() && !quote_strings) return v.get<std::string>();
-  return v.dump();
+  return DumpExactJson(v);
+}
+
+bool contains_field_path(const nlohmann::json* node, std::string_view path,
+                         std::string_view field) {
+  if (!node || !path_matches_prefix(field, path)) return false;
+  if (path == field) return true;
+  if (!node->is_structured()) return false;
+  // Use the same paths as the diff traversal, including literal dots in keys.
+  for (const auto& [key, child] : node->items()) {
+    if (contains_field_path(&child, std::string(path) + "." + key, field)) return true;
+  }
+  return false;
 }
 
 void diff_json_values(const nlohmann::json& b,
@@ -207,7 +220,7 @@ void diff_json_values(const nlohmann::json& b,
   const bool input_flag = !path.empty() && is_input_path(path, cfg.input_fields, auto_detect_input);
 
   // Numeric comparison via arbitrary-precision BigDecimal.
-  if (b.is_number() && c.is_number()) {
+  if (IsJsonNumber(b) && IsJsonNumber(c)) {
     const auto bd = BigDecimal::FromJsonNumber(b);
     const auto cd = BigDecimal::FromJsonNumber(c);
     if (bd.has_value() && cd.has_value()) {
@@ -234,6 +247,42 @@ void diff_json_values(const nlohmann::json& b,
     }
   }
 
+  // A removed or replaced container can hide an explicit input further down.
+  // Expand only affected subtrees so output siblings keep their own attribution.
+  const auto diff_child = [&](const auto& self, const std::string& child_path,
+                              const nlohmann::json* bv, const nlohmann::json* cv) -> void {
+    if (is_ignored(child_path, cfg.ignore_fields)) return;
+    const auto contains_input = [&](std::string_view field) {
+      if (field.size() <= child_path.size() || is_ignored(field, cfg.ignore_fields)) return false;
+      return contains_field_path(bv, child_path, field) || contains_field_path(cv, child_path, field);
+    };
+    if ((!bv || !cv || bv->type() != cv->type()) &&
+        !is_input_path(child_path, cfg.input_fields, auto_detect_input) &&
+        std::any_of(cfg.input_fields.begin(), cfg.input_fields.end(), contains_input)) {
+      std::map<std::string, std::pair<const nlohmann::json*, const nlohmann::json*>> children;
+      if (bv && bv->is_structured()) {
+        for (const auto& [k, v] : bv->items()) children[k].first = &v;
+      }
+      if (cv && cv->is_structured()) {
+        for (const auto& [k, v] : cv->items()) children[k].second = &v;
+      }
+      const auto before = out_diffs.size();
+      for (const auto& [k, values] : children) {
+        self(self, child_path + "." + k, values.first, values.second);
+      }
+      if (out_diffs.size() != before) return;
+    }
+    if (bv && cv) {
+      diff_json_values(*bv, *cv, child_path, record_index, b_line, c_line, key,
+                       cfg, tols, auto_detect_input, out_diffs);
+    } else {
+      out_diffs.push_back(FieldDiff{
+          record_index, b_line, c_line, key, child_path,
+          bv ? json_scalar_preview(*bv) : "<missing>", cv ? json_scalar_preview(*cv) : "<missing>",
+          "", "exact", is_input_path(child_path, cfg.input_fields, auto_detect_input)});
+    }
+  };
+
   // Object comparison (sorted union of keys for deterministic output).
   if (b.is_object() && c.is_object()) {
     std::set<std::string> keys;
@@ -242,24 +291,7 @@ void diff_json_values(const nlohmann::json& b,
 
     for (const auto& k : keys) {
       const std::string child_path = path.empty() ? k : (path + "." + k);
-      if (is_ignored(child_path, cfg.ignore_fields)) {
-        continue;
-      }
-      const bool in_b = b.contains(k);
-      const bool in_c = c.contains(k);
-      const bool child_input = is_input_path(child_path, cfg.input_fields, auto_detect_input);
-      if (in_b && !in_c) {
-        out_diffs.push_back(FieldDiff{
-            record_index, b_line, c_line, key, child_path,
-            json_scalar_preview(b.at(k)), "<missing>", "", "exact", child_input});
-      } else if (!in_b && in_c) {
-        out_diffs.push_back(FieldDiff{
-            record_index, b_line, c_line, key, child_path,
-            "<missing>", json_scalar_preview(c.at(k)), "", "exact", child_input});
-      } else {
-        diff_json_values(b.at(k), c.at(k), child_path, record_index, b_line, c_line, key,
-                         cfg, tols, auto_detect_input, out_diffs);
-      }
+      diff_child(diff_child, child_path, b.contains(k) ? &b.at(k) : nullptr, c.contains(k) ? &c.at(k) : nullptr);
     }
     return;
   }
@@ -269,29 +301,14 @@ void diff_json_values(const nlohmann::json& b,
     const size_t max_len = std::max(b.size(), c.size());
     for (size_t i = 0; i < max_len; ++i) {
       const std::string child_path = path.empty() ? std::to_string(i) : (path + "." + std::to_string(i));
-      if (is_ignored(child_path, cfg.ignore_fields)) {
-        continue;
-      }
-      const bool child_input = is_input_path(child_path, cfg.input_fields, auto_detect_input);
-      if (i >= b.size()) {
-        out_diffs.push_back(FieldDiff{
-            record_index, b_line, c_line, key, child_path,
-            "<missing>", json_scalar_preview(c[i]), "", "exact", child_input});
-      } else if (i >= c.size()) {
-        out_diffs.push_back(FieldDiff{
-            record_index, b_line, c_line, key, child_path,
-            json_scalar_preview(b[i]), "<missing>", "", "exact", child_input});
-      } else {
-        diff_json_values(b[i], c[i], child_path, record_index, b_line, c_line, key,
-                         cfg, tols, auto_detect_input, out_diffs);
-      }
+      diff_child(diff_child, child_path, i < b.size() ? &b[i] : nullptr, i < c.size() ? &c[i] : nullptr);
     }
     return;
   }
 
   // Fallback exact equality for strings, booleans, nulls, and mismatched types.
   if (b != c) {
-    const bool type_mismatch = (b.type() != c.type()) && !(b.is_number() && c.is_number());
+    const bool type_mismatch = (b.type() != c.type()) && !(IsJsonNumber(b) && IsJsonNumber(c));
     out_diffs.push_back(FieldDiff{
         record_index, b_line, c_line, key, path.empty() ? "<root>" : path,
         json_scalar_preview(b, type_mismatch), json_scalar_preview(c, type_mismatch),
@@ -302,7 +319,7 @@ void diff_json_values(const nlohmann::json& b,
 nlohmann::json canonicalize_for_digest(const nlohmann::json& v,
                                        const std::string& path,
                                        const std::vector<std::string>& ignore_fields) {
-  if (v.is_number()) {
+  if (IsJsonNumber(v)) {
     if (auto dec = BigDecimal::FromJsonNumber(v); dec.has_value()) {
       return nlohmann::json{{"$num", dec->ToString()}};
     }
@@ -350,13 +367,13 @@ ChunkDigestSummary compute_chunk_summary(const std::vector<AlignedPair>& pairs,
   if (chunk_size == 0 || pairs.empty()) {
     return summary;
   }
-  const size_t total = (pairs.size() + chunk_size - 1) / chunk_size;
+  const size_t total = 1 + (pairs.size() - 1) / chunk_size;
   summary.total_chunks = total;
   summary.chunks.reserve(total);
 
   for (size_t c = 0; c < total; ++c) {
     const size_t start = c * chunk_size;
-    const size_t end = std::min(pairs.size(), start + chunk_size);
+    const size_t end = start + std::min(chunk_size, pairs.size() - start);
     std::string b_buf;
     std::string c_buf;
     bool chunk_semantic_diff = false;
@@ -494,6 +511,7 @@ bool DiffEngine::Compare(const TraceStream& baseline,
 
   // 2. Build aligned pairs (positional or keyed).
   std::vector<AlignedPair> pairs;
+  std::unordered_map<const TraceRecord*, std::string> disambiguated_keys;
   if (!config.key_field.has_value() || config.key_field->empty()) {
     if (baseline.records.size() != candidate.records.size() && !both_clean_end) {
       push_unique_reason(rep.not_comparable_reasons,
@@ -625,6 +643,10 @@ bool DiffEngine::Compare(const TraceStream& baseline,
       p.key = format_key_label(ck);
       if (auto it = b_map.find(ck); it != b_map.end()) p.baseline = it->second;
       if (auto it = c_map.find(ck); it != c_map.end()) p.candidate = it->second;
+      if (!rules.empty() && p.key != key_display.at(ck)) {
+        if (p.baseline) disambiguated_keys.emplace(p.baseline, p.key);
+        if (p.candidate) disambiguated_keys.emplace(p.candidate, p.key);
+      }
       if ((p.baseline == nullptr || p.candidate == nullptr) && treat_unmatched_as_truncation) {
         push_unique_reason(rep.not_comparable_reasons,
                            "unmatched record key '" + p.key + "' (" +
@@ -637,18 +659,21 @@ bool DiffEngine::Compare(const TraceStream& baseline,
   rep.aligned_record_count = pairs.size();
 
   // 3. Evaluate declarative rules independently on BOTH sides.
-  auto b_viols = EvaluateRules(baseline, "baseline", rules, config.key_field);
-  auto c_viols = EvaluateRules(candidate, "candidate", rules, config.key_field);
-  std::unordered_set<uint64_t> viol_baseline_lines;
-  std::unordered_set<uint64_t> viol_candidate_lines;
-  for (auto& v : b_viols) {
-    viol_baseline_lines.insert(v.line_no);
-    rep.violations.push_back(std::move(v));
-  }
-  for (auto& v : c_viols) {
-    viol_candidate_lines.insert(v.line_no);
-    rep.violations.push_back(std::move(v));
-  }
+  const auto collect_violations = [&](const TraceStream& stream, const std::string& side) {
+    std::unordered_set<uint64_t> lines;
+    for (auto& v : EvaluateRules(stream, side, rules, config.key_field)) {
+      // Keep the source-side step and use the same typed label as the aligned row.
+      if (!disambiguated_keys.empty() && v.record_index > 0) {
+        const auto it = disambiguated_keys.find(&stream.records.at(v.record_index - 1));
+        if (it != disambiguated_keys.end()) v.key = it->second;
+      }
+      lines.insert(v.line_no);
+      rep.violations.push_back(std::move(v));
+    }
+    return lines;
+  };
+  const auto viol_baseline_lines = collect_violations(baseline, "baseline");
+  const auto viol_candidate_lines = collect_violations(candidate, "candidate");
 
   // 4. Field-level diff with input/output attribution separation.
   bool auto_detect_input = false;
@@ -661,6 +686,23 @@ bool DiffEngine::Compare(const TraceStream& baseline,
       }
     }
   }
+
+  using Json = nlohmann::json;
+  const bool keyed = config.key_field && !config.key_field->empty();
+  rep.metadata["comparison_policy"] = {
+      {"key", keyed ? Json(*config.key_field) : Json(nullptr)},
+      {"input_mode", config.input_fields.empty() ? "auto" : "explicit"},
+      {"input_fields", auto_detect_input ? std::vector<std::string>{"input"} : config.input_fields},
+      {"ignore_fields", config.ignore_fields},
+      {"abs_tol", tols.global_abs ? Json(tols.global_abs->ToString()) : Json(nullptr)},
+      {"rel_tol", tols.global_rel ? Json(tols.global_rel->ToString()) : Json(nullptr)},
+      {"field_abs_tols", config.field_abs_tols},
+      {"field_rel_tols", config.field_rel_tols},
+      {"require_end_marker", config.require_end_marker},
+      {"chunk_size", config.chunk_size},
+      {"max_records_in_report", config.max_records_in_report},
+      {"rule_count", rules.size()},
+      {"rules_sha256", config.rules_sha256.empty() ? Json(nullptr) : Json(config.rules_sha256)}};
 
   std::vector<bool> record_has_diff(pairs.size(), false);
   // Bounded single-pass retention: never clone baseline_json/candidate_json for dropped rows,

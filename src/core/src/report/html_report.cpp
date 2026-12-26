@@ -1,7 +1,9 @@
 #include "replaydelta/core/report/html_report.hpp"
 
+#include "replaydelta/core/util/exact_json.hpp"
 #include "replaydelta/core/util/utf8_path.hpp"
 
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 
@@ -51,11 +53,34 @@ std::string escape_html_text(std::string_view text) {
   return out;
 }
 
+// JavaScript can round wide integers and serialize floats with different digits.
+// Keep the report's decimal text for numeric values that need it.
+bool needs_exact_text(const nlohmann::json& v) {
+  constexpr int64_t max_safe = 9007199254740991LL;
+  if (v.is_structured()) return std::any_of(v.begin(), v.end(), needs_exact_text);
+  if (v.is_number_unsigned()) return v.get<uint64_t>() > static_cast<uint64_t>(max_safe);
+  if (v.is_number_integer()) return v.get<int64_t>() < -max_safe || v.get<int64_t>() > max_safe;
+  return IsJsonNumber(v);
+}
+
 } // namespace
 
 std::string HtmlReportGenerator::Render(const DiffReport& report) {
-  const std::string embedded_json = escape_json_for_script_tag(
-      DiffReportToJson(report).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+  auto data = DiffReportToJson(report);
+  for (auto& rec : data["records"]) {
+    for (const char* key : {"baseline_json", "candidate_json"}) {
+      if (needs_exact_text(rec[key])) rec[std::string(key) + "_text"] = DumpExactJson(rec[key], 2);
+    }
+  }
+  const auto policy = report.metadata.find("comparison_policy");
+  if (policy != report.metadata.end() && policy->is_object()) {
+    for (const char* key : {"chunk_size", "max_records_in_report"}) {
+      if (const auto value = policy->find(key); value != policy->end() && needs_exact_text(*value)) {
+        data["comparison_policy_text"][key] = DumpExactJson(*value);
+      }
+    }
+  }
+  const std::string embedded_json = escape_json_for_script_tag(DumpExactJson(data));
   const std::string title_suffix = report.case_id.empty() ? report.mode : report.case_id;
   const std::string safe_title = escape_html_text(
       "ReplayDelta Report - " + std::string(to_string(report.verdict)) +
@@ -301,7 +326,7 @@ pre {
     return node;
   }
 
-  document.getElementById('rd-version').textContent = 'v' + (data.tool_version || '0.7.0');
+  document.getElementById('rd-version').textContent = data.tool_version ? 'v' + data.tool_version : 'unknown';
   document.getElementById('rd-mode').textContent = data.mode + (data.case_id ? ' / ' + data.case_id : '');
   const vBadge = document.getElementById('rd-verdict');
   vBadge.textContent = data.verdict + ' (exit ' + data.exit_code + ')';
@@ -394,12 +419,30 @@ pre {
       const grid = el('div', 'meta-grid');
       const handled = {};
 
+      if (data.metadata.comparison_policy) {
+        handled.comparison_policy = true;
+        const p = data.metadata.comparison_policy;
+        const limits = data.comparison_policy_text || {};
+        addMetaItem(grid, 'Alignment', p.key ? 'Key: ' + p.key : 'Position');
+        addMetaItem(grid, 'Inputs (' + p.input_mode + ')', p.input_fields);
+        addMetaItem(grid, 'Ignored fields', p.ignore_fields);
+        addMetaItem(grid, 'Absolute / relative tolerance', (p.abs_tol || '0') + ' / ' + (p.rel_tol || '0'));
+        addMetaItem(grid, 'Field tolerances (absolute)', p.field_abs_tols);
+        addMetaItem(grid, 'Field tolerances (relative)', p.field_rel_tols);
+        addMetaItem(grid, 'End marker required', p.require_end_marker);
+        addMetaItem(grid, 'Chunk size', limits.chunk_size || p.chunk_size || 'off');
+        addMetaItem(grid, 'Record limit', limits.max_records_in_report || p.max_records_in_report);
+        addMetaItem(grid, 'Rules (' + p.rule_count + ') SHA-256', p.rules_sha256 || 'none');
+      }
+
       if (data.metadata.genesis && typeof data.metadata.genesis === 'object') {
         handled.genesis = true;
         const g = data.metadata.genesis;
         addMetaItem(grid, 'Genesis Revisions', 'rev ' + g.baseline_revision + ' -> rev ' + g.candidate_revision);
         addMetaItem(grid, 'Solver Status', (g.baseline_status || '-') + ' / ' + (g.candidate_status || '-'));
-        addMetaItem(grid, 'Backend / Clock', (g.backend || '-') + ' | ' + (g.clock || '-'));
+        const baseEnv = (g.backend || '-') + ' | ' + (g.clock || '-');
+        const candEnv = (g.candidate_backend || g.backend || '-') + ' | ' + (g.candidate_clock || g.clock || '-');
+        addMetaItem(grid, 'Backend / Clock', baseEnv === candEnv ? baseEnv : baseEnv + ' -> ' + candEnv);
         addMetaItem(grid, 'Declared --vary', Array.isArray(g.declared_vary) && g.declared_vary.length ? g.declared_vary : ['(none)']);
         addMetaItem(grid, 'Observed Varied', Array.isArray(g.observed_varied_params) && g.observed_varied_params.length ? g.observed_varied_params : ['(none)']);
         addMetaItem(grid, 'Confounded Params', Array.isArray(g.confounded_params) && g.confounded_params.length ? g.confounded_params : ['0']);
@@ -504,10 +547,16 @@ pre {
   }
 
   const records = Array.isArray(data.records) ? data.records : [];
-  const violationsByRecord = new Set();
+  const violationsByBaselineLine = new Set();
+  const violationsByCandidateLine = new Set();
+  const violationsWithoutLine = new Set();
   violations.forEach(function(v) {
-    if (v && typeof v.record_index === 'number') {
-      violationsByRecord.add(v.record_index);
+    if (v.line_no > 0 && v.side === 'baseline') {
+      violationsByBaselineLine.add(v.line_no);
+    } else if (v.line_no > 0 && v.side === 'candidate') {
+      violationsByCandidateLine.add(v.line_no);
+    } else if (typeof v.record_index === 'number') {
+      violationsWithoutLine.add(v.record_index);
     }
   });
 
@@ -520,10 +569,10 @@ pre {
       });
     }
     if (rec.baseline_json !== undefined && rec.baseline_json !== null) {
-      parts.push(JSON.stringify(rec.baseline_json));
+      parts.push(rec.baseline_json_text || JSON.stringify(rec.baseline_json));
     }
     if (rec.candidate_json !== undefined && rec.candidate_json !== null) {
-      parts.push(JSON.stringify(rec.candidate_json));
+      parts.push(rec.candidate_json_text || JSON.stringify(rec.candidate_json));
     }
     return parts.join(' ').toLowerCase();
   });
@@ -533,10 +582,10 @@ pre {
     drawer.dataset.populated = '1';
     const left = el('div');
     left.appendChild(el('div', 'muted mono', 'Baseline (line ' + (rec.baseline_line || '-') + ')'));
-    left.appendChild(el('pre', '', JSON.stringify(rec.baseline_json, null, 2)));
+    left.appendChild(el('pre', '', rec.baseline_json_text || JSON.stringify(rec.baseline_json, null, 2)));
     const right = el('div');
     right.appendChild(el('div', 'muted mono', 'Candidate (line ' + (rec.candidate_line || '-') + ')'));
-    right.appendChild(el('pre', '', JSON.stringify(rec.candidate_json, null, 2)));
+    right.appendChild(el('pre', '', rec.candidate_json_text || JSON.stringify(rec.candidate_json, null, 2)));
     drawer.appendChild(left);
     drawer.appendChild(right);
   }
@@ -557,7 +606,9 @@ pre {
           rec.status === 'missing_candidate' || rec.status === 'missing_baseline';
       const hasViolation = rec.status === 'violation' ||
           (Array.isArray(rec.violations) && rec.violations.length > 0) ||
-          violationsByRecord.has(rec.record_index);
+          violationsByBaselineLine.has(rec.baseline_line) ||
+          violationsByCandidateLine.has(rec.candidate_line) ||
+          violationsWithoutLine.has(rec.record_index);
 
       if (activeFilter === 'diff' && !isDiffRec) return;
       if (activeFilter === 'violation' && !hasViolation) return;

@@ -29,6 +29,37 @@ std::string quoted_dummy_exe() {
 
 } // namespace
 
+TEST_CASE("Reduction preserves exact numeric dependency groups on disk", "[process_reduce]") {
+  std::string err;
+  TraceStream trace;
+  REQUIRE(LoadTraceFromString(R"([
+    {"id":18446744073709551616,"x":1.00000000000000001},
+    {"id":18446744073709551617},
+    {"id":1.8446744073709551616e19,"trigger":true,"small":1e-500},{"_end":true,"count":3}
+  ])", "input", trace, err));
+  TraceReduceConfig cfg;
+  cfg.dep_key_field = "id";
+  const auto reduced = TraceReducer::Reduce(trace.records, cfg, [](const auto& records) {
+    return !records.empty() && records.back().data.contains("trigger");
+  });
+  REQUIRE(reduced.reduced_verified);
+  CHECK(reduced.kept_original_lines == std::vector<uint64_t>{1, 3});
+  const auto dir = make_temp_dir("exact_reduce");
+  for (bool array : {true, false}) {
+    const auto path = dir / (array ? "output.json" : "output.jsonl");
+    REQUIRE(WriteTraceToFile(path, reduced.reduced_records, true, err, array));
+    TraceStream loaded;
+    REQUIRE(LoadTraceFromFile(path, loaded, err));
+    CHECK(loaded.was_json_array == array);
+    REQUIRE(loaded.records.size() == 2);
+    CHECK(loaded.declared_end_count == 2);
+    CHECK(ExtractScalarKey(loaded.records[0].data, "x") == "n:1.00000000000000001");
+    CHECK(ExtractScalarKey(loaded.records[1].data, "id") == "n:18446744073709551616");
+    CHECK(ExtractScalarKey(loaded.records[1].data, "small") == "n:0." + std::string(499, '0') + "1");
+  }
+  std::filesystem::remove_all(dir);
+}
+
 TEST_CASE("ParseAndExpandCommandTemplate preserves spaces in placeholders", "[process_reduce]") {
   std::vector<std::string> argv;
   std::string err;

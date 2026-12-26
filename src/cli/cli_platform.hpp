@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace replaydelta::cli {
@@ -66,8 +67,12 @@ bool TryParseCommonDiffFlag(const std::vector<std::string>& args,
                             bool& ok,
                             std::string& error);
 
-// Validates output options (e.g. rejects --html without --out-dir or --html-out).
-bool ValidateCommonOutputOptions(const CommonOutputOptions& opts, std::string& error);
+// Preflight all destinations before starting a child or writing any artifact.
+// Empty input paths represent optional arguments that were not supplied.
+bool ValidateCommonOutputOptions(const CommonOutputOptions& opts,
+                                 std::string& error,
+                                 std::vector<std::filesystem::path> inputs = {},
+                                 std::vector<std::filesystem::path> extra_outputs = {});
 
 // Executes one external side command for `run`/`reduce`, absolutizing {input}/{output} paths
 // when needed so --cwd works cleanly with relative paths, and loading the resulting trace.

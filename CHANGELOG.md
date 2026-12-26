@@ -2,6 +2,17 @@
 
 All notable changes to ReplayDelta are documented in this file.
 
+## [v0.7.1] - Unreleased
+
+### Fixed
+
+- Reject input and output path collisions before launching a command or writing files. Check both sides of `run`, reduced traces, source MCAPs, rules, reports and TraceDesk destinations, including existing filesystem aliases.
+- Preserve exact JSON numbers in traces, rule files, Genesis worlds, alignment keys, chunk comparisons, reduction and report exports. Reject numbers beyond the supported decimal limits.
+- Report a one-sided missing nested input as `NOT_COMPARABLE` even when its parent disappears or changes type. Keep unrelated fields classified as outputs.
+- Compare scalar Genesis configuration values, including backend and clock. TraceDesk now uses each revision's own labels.
+- Include the effective comparison policy and the SHA-256 digest of loaded rule bytes in `rd.report.v2` metadata. Older reports remain readable.
+- Use source-side line numbers for the HTML Violations filter when records are reordered by key.
+
 ## [v0.7.0] - 2026-12-25
 
 Major streamlining and product-completeness release refactoring ReplayDelta from a multi-phase prototype into a cohesive, zero-setup C++20 deterministic replay and differential verification tool.

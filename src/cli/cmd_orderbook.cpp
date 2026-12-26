@@ -11,6 +11,7 @@
 #endif
 
 #if REPLAYDELTA_HAS_ORDERBOOK
+#include "replaydelta/adapters/orderbook/json_codecs.hpp"
 #include "replaydelta/adapters/orderbook/orderbook_runner.hpp"
 #endif
 #if REPLAYDELTA_HAS_RECOVERY
@@ -85,12 +86,36 @@ int HandleOrderBookCommand(const std::vector<std::string>& args) {
   }
 
   std::string err;
-  if (!ValidateCommonOutputOptions(out_opts, err)) {
+  const auto case_file = replaydelta::core::PathFromUtf8(case_path.value_or(""));
+  std::vector<std::filesystem::path> inputs{case_file};
+#if REPLAYDELTA_HAS_ORDERBOOK
+  // Only inspect the manifest for preflight when files will actually be written.
+  if (sub == "compare" && case_path && (out_opts.out_dir || out_opts.html_out || out_opts.export_tracedesk_dir)) {
+    replaydelta::adapters::orderbook::CaseManifest manifest;
+    if (!replaydelta::adapters::orderbook::load_case_manifest(case_file, manifest, err)) {
+      std::cerr << "Error: " << err << "\n";
+      return 2;
+    }
+    inputs.push_back(manifest.resolved_input_path);
+  }
+#endif
+  std::vector<std::filesystem::path> outputs;
+#if REPLAYDELTA_HAS_RECOVERY
+  if (sub == "recover" && out_opts.out_dir) {
+    const auto dir = replaydelta::core::PathFromUtf8(*out_opts.out_dir);
+    // SQLite can use a rollback journal while switching each new database to WAL.
+    for (const auto* name : {"hundred_before.db", "hundred_before.db-shm", "hundred_before.db-wal", "hundred_before.db-journal",
+                             "hundred_after.db", "hundred_after.db-shm", "hundred_after.db-wal", "hundred_after.db-journal",
+                             "recovered_committed.mcap", "recovery_report.json"}) {
+      outputs.push_back(dir / name);
+    }
+  }
+#endif
+  if (!ValidateCommonOutputOptions(out_opts, err, std::move(inputs), std::move(outputs))) {
     std::cerr << "Error: " << err << "\n";
     return 2;
   }
 #if !REPLAYDELTA_HAS_ORDERBOOK
-  (void)case_path;
   if (sub != "compare" && sub != "recover") {
     std::cerr << "Error: Unknown orderbook subcommand: " << sub << "\n";
     print_orderbook_usage();
@@ -106,8 +131,7 @@ int HandleOrderBookCommand(const std::vector<std::string>& args) {
       std::cerr << "Error: orderbook compare requires --case <case.json>\n";
       return 2;
     }
-    if (!replaydelta::adapters::orderbook::CompareOrderBookCase(
-            replaydelta::core::PathFromUtf8(*case_path), report, err)) {
+    if (!replaydelta::adapters::orderbook::CompareOrderBookCase(case_file, report, err)) {
       std::cerr << "Error: " << err << "\n";
       return 2;
     }

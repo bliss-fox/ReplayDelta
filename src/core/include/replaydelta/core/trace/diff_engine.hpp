@@ -23,6 +23,7 @@ struct DiffConfig {
   bool require_end_marker{false};                    // Require {"_end":true} on both sides.
   size_t chunk_size{0};                              // >0 enables per-chunk SHA-256 localization.
   size_t max_records_in_report{500};                 // Cap detailed rows in report while preserving totals.
+  std::string rules_sha256;                          // Digest of the exact bytes loaded by the CLI.
 };
 
 class DiffEngine {
