@@ -2,16 +2,24 @@
 
 All notable changes to ReplayDelta are documented in this file.
 
-## [v0.7.1] - Unreleased
+## [v0.7.1] - 2026-12-26
+
+This patch protects replay inputs and preserves exact comparison evidence in JSON and HTML reports.
 
 ### Fixed
 
-- Reject input and output path collisions before launching a command or writing files. Check both sides of `run`, reduced traces, source MCAPs, rules, reports and TraceDesk destinations, including existing filesystem aliases.
-- Preserve exact JSON numbers in traces, rule files, Genesis worlds, alignment keys, chunk comparisons, reduction and report exports. Reject numbers beyond the supported decimal limits.
-- Report a one-sided missing nested input as `NOT_COMPARABLE` even when its parent disappears or changes type. Keep unrelated fields classified as outputs.
-- Compare scalar Genesis configuration values, including backend and clock. TraceDesk now uses each revision's own labels.
-- Include the effective comparison policy and the SHA-256 digest of loaded rule bytes in `rd.report.v2` metadata. Older reports remain readable.
-- Use source-side line numbers for the HTML Violations filter when records are reordered by key.
+- Reject input and output path conflicts before launching a command or writing files. The checks cover both sides of `run`, reduced traces, MCAP inputs, rules, reports, TraceDesk destinations and SQLite rollback journals. They also catch file aliases and destinations that would replace an existing directory or block another output.
+- Keep high-precision decimals and large integers exact in traces, rules, alignment keys, chunk comparisons, reduced traces, Genesis worlds and report exports. HTML displays the exact values when expanding raw JSON. Inputs beyond the supported decimal limits are rejected.
+- Return `NOT_COMPARABLE` when a declared nested input exists on only one side, including when a parent disappears or changes type. Other fields retain their output classification.
+- Detect undeclared Genesis configuration changes, including scalar backend and clock values and changes from an object to an array. Limit `--vary` axis aliases to three numeric components, and use a populated trajectory when snapshots are empty. TraceDesk exports each revision's backend and clock.
+- Record the effective comparison policy and the SHA-256 digest of the rule file bytes in `rd.report.v2`. Older reports remain readable. A chunk size larger than the trace produces one chunk for a nonempty trace.
+- Keep rule violation labels and the HTML Violations filter aligned with the correct records when keyed traces are reordered.
+
+### Installation
+
+Extract the archive for Windows x64, Linux x64 or macOS ARM64 and run the executable in `bin/`. Each package includes example cases and documentation. Use `SHA256SUMS.txt` to verify your download.
+
+The Windows executable requires the Microsoft Visual C++ Redistributable for x64.
 
 ## [v0.7.0] - 2026-12-25
 
