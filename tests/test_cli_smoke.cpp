@@ -70,6 +70,7 @@ TEST_CASE("CLI smoke covers --version, diff, run, reduce, orderbook, genesis, ex
         PathToUtf8(out_dir) + "\" --html");
     REQUIRE(res.launched);
     CHECK(res.exit_code == 11);
+    CHECK(is_clean_ascii_text(res.stdout_text));
     CHECK(std::filesystem::exists(out_dir / "report.json"));
     CHECK(std::filesystem::exists(out_dir / "report.html"));
   }

@@ -80,6 +80,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           & $exe genesis --world cases/genesis_plate_pivot/genesis_world_run.json --baseline-rev 1 --candidate-rev 2 --vary pivot_x_mm --out-dir build/smoke/genesis --export-tracedesk build/smoke/tracedesk
           if ($LASTEXITCODE -ne 10) { exit 1 }
+          exit 0
 
   linux:
     name: Ubuntu x64 (${{ matrix.label }})
