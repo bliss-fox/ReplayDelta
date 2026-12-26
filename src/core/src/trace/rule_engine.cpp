@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <fstream>
 #include <sstream>
+#include <unordered_set>
 
 namespace replaydelta::core {
 
@@ -22,18 +23,29 @@ std::string_view rule_kind_str(RuleKind k) noexcept {
   return "unknown";
 }
 
-std::optional<BigDecimal> extract_decimal(const nlohmann::json& root, std::string_view path) {
+struct DecimalExtractResult {
+  std::optional<BigDecimal> value;
+  std::string observed_error;
+};
+
+DecimalExtractResult extract_decimal_detailed(const nlohmann::json& root, std::string_view path) {
   const nlohmann::json* v = ResolveJsonPath(root, path);
-  if (v == nullptr) {
-    return std::nullopt;
+  if (v == nullptr || v->is_null()) {
+    return {std::nullopt, "<missing>"};
   }
   if (v->is_number()) {
-    return BigDecimal::FromJsonNumber(*v);
+    if (auto d = BigDecimal::FromJsonNumber(*v); d.has_value()) {
+      return {std::move(d), {}};
+    }
+    return {std::nullopt, "<non-numeric: " + v->dump() + ">"};
   }
   if (v->is_string()) {
-    return BigDecimal::Parse(v->get<std::string>());
+    if (auto d = BigDecimal::Parse(v->get_ref<const std::string&>()); d.has_value()) {
+      return {std::move(d), {}};
+    }
+    return {std::nullopt, "<non-numeric: " + v->dump() + ">"};
   }
-  return std::nullopt;
+  return {std::nullopt, "<non-numeric: " + std::string(v->type_name()) + ">"};
 }
 
 bool check_json_type(const nlohmann::json& v, std::string_view expected_type) noexcept {
@@ -49,8 +61,8 @@ std::string make_record_key(const TraceRecord& rec,
                             uint64_t idx,
                             const std::optional<std::string>& key_field) {
   if (key_field.has_value()) {
-    if (auto k = ExtractScalarKey(rec.data, *key_field); k.has_value()) {
-      return *k;
+    if (auto k = ExtractTypedScalarKey(rec.data, *key_field); k.has_value()) {
+      return k->display;
     }
   }
   return "#" + std::to_string(idx);
@@ -149,7 +161,11 @@ bool parse_single_rule(const nlohmann::json& item, size_t index, RuleSpec& out, 
         }
         out.rhs_fields.push_back(s.get<std::string>());
       }
-      if (item.contains("tol")) {
+      if (item.contains("tol") && !item["tol"].is_null()) {
+        if (!item["tol"].is_string() && !item["tol"].is_number()) {
+          error = "Conservation rule '" + out.id + "' field 'tol' must be a number, string, or null";
+          return false;
+        }
         out.tol = item["tol"].is_string() ? item["tol"].get<std::string>() : item["tol"].dump();
       } else {
         out.tol = "0";
@@ -159,6 +175,7 @@ bool parse_single_rule(const nlohmann::json& item, size_t index, RuleSpec& out, 
         error = "Conservation rule '" + out.id + "' has invalid non-negative tol: " + out.tol;
         return false;
       }
+      out.parsed_tol = *tol_dec;
       break;
     }
     case RuleKind::Bounds: {
@@ -167,25 +184,37 @@ bool parse_single_rule(const nlohmann::json& item, size_t index, RuleSpec& out, 
         return false;
       }
       if (item.contains("min") && !item["min"].is_null()) {
+        if (!item["min"].is_string() && !item["min"].is_number()) {
+          error = "Bounds rule '" + out.id + "' field 'min' must be a number, string, or null";
+          return false;
+        }
         out.min_value = item["min"].is_string() ? item["min"].get<std::string>() : item["min"].dump();
-        if (!BigDecimal::Parse(*out.min_value).has_value()) {
+        const auto d = BigDecimal::Parse(*out.min_value);
+        if (!d.has_value()) {
           error = "Bounds rule '" + out.id + "' has invalid min value: " + *out.min_value;
           return false;
         }
+        out.parsed_min = *d;
       }
       if (item.contains("max") && !item["max"].is_null()) {
+        if (!item["max"].is_string() && !item["max"].is_number()) {
+          error = "Bounds rule '" + out.id + "' field 'max' must be a number, string, or null";
+          return false;
+        }
         out.max_value = item["max"].is_string() ? item["max"].get<std::string>() : item["max"].dump();
-        if (!BigDecimal::Parse(*out.max_value).has_value()) {
+        const auto d = BigDecimal::Parse(*out.max_value);
+        if (!d.has_value()) {
           error = "Bounds rule '" + out.id + "' has invalid max value: " + *out.max_value;
           return false;
         }
+        out.parsed_max = *d;
       }
-      if (!out.min_value.has_value() && !out.max_value.has_value()) {
+      if (!out.parsed_min.has_value() && !out.parsed_max.has_value()) {
         error = "Bounds rule '" + out.id + "' requires at least one of 'min' or 'max'";
         return false;
       }
-      if (out.min_value.has_value() && out.max_value.has_value() &&
-          *BigDecimal::Parse(*out.min_value) > *BigDecimal::Parse(*out.max_value)) {
+      if (out.parsed_min.has_value() && out.parsed_max.has_value() &&
+          *out.parsed_min > *out.parsed_max) {
         error = "Bounds rule '" + out.id + "' has min > max";
         return false;
       }
@@ -238,7 +267,14 @@ bool parse_single_rule(const nlohmann::json& item, size_t index, RuleSpec& out, 
           error = "RequiredFields rule '" + out.id + "' field 'types' must be a JSON object";
           return false;
         }
+        const std::unordered_set<std::string> field_set(
+            out.required_fields.begin(), out.required_fields.end());
         for (auto it = item["types"].begin(); it != item["types"].end(); ++it) {
+          if (field_set.find(it.key()) == field_set.end()) {
+            error = "RequiredFields rule '" + out.id + "' specifies type for '" + it.key() +
+                    "' which is not listed in 'fields'";
+            return false;
+          }
           if (!it.value().is_string()) {
             error = "RequiredFields rule '" + out.id + "' types values must be strings";
             return false;
@@ -316,6 +352,20 @@ std::vector<RuleViolation> EvaluateRules(const TraceStream& stream,
   for (const auto& rule : rules) {
     std::optional<BigDecimal> prev_mono;
 
+    // Use cached pre-parsed BigDecimal parameters (parsed once per rule, never reparsed per record).
+    std::optional<BigDecimal> cached_tol = rule.parsed_tol;
+    if (rule.kind == RuleKind::Conservation && !cached_tol.has_value()) {
+      cached_tol = BigDecimal::Parse(rule.tol).value_or(zero);
+    }
+    std::optional<BigDecimal> cached_min = rule.parsed_min;
+    if (rule.kind == RuleKind::Bounds && !cached_min.has_value() && rule.min_value.has_value()) {
+      cached_min = BigDecimal::Parse(*rule.min_value);
+    }
+    std::optional<BigDecimal> cached_max = rule.parsed_max;
+    if (rule.kind == RuleKind::Bounds && !cached_max.has_value() && rule.max_value.has_value()) {
+      cached_max = BigDecimal::Parse(*rule.max_value);
+    }
+
     for (size_t i = 0; i < stream.records.size(); ++i) {
       const auto& rec = stream.records[i];
       if (!matches_when(rec.data, rule.when)) {
@@ -329,37 +379,40 @@ std::vector<RuleViolation> EvaluateRules(const TraceStream& stream,
           BigDecimal lhs_sum;
           BigDecimal rhs_sum;
           bool ok = true;
-          std::string missing_field;
+          std::string bad_field;
+          std::string bad_observed;
           for (const auto& f : rule.lhs_fields) {
-            auto d = extract_decimal(rec.data, f);
-            if (!d.has_value()) {
+            auto d = extract_decimal_detailed(rec.data, f);
+            if (!d.value.has_value()) {
               ok = false;
-              missing_field = f;
+              bad_field = f;
+              bad_observed = std::move(d.observed_error);
               break;
             }
-            lhs_sum = BigDecimal::Add(lhs_sum, *d);
+            lhs_sum = BigDecimal::Add(lhs_sum, *d.value);
           }
           if (ok) {
             for (const auto& f : rule.rhs_fields) {
-              auto d = extract_decimal(rec.data, f);
-              if (!d.has_value()) {
+              auto d = extract_decimal_detailed(rec.data, f);
+              if (!d.value.has_value()) {
                 ok = false;
-                missing_field = f;
+                bad_field = f;
+                bad_observed = std::move(d.observed_error);
                 break;
               }
-              rhs_sum = BigDecimal::Add(rhs_sum, *d);
+              rhs_sum = BigDecimal::Add(rhs_sum, *d.value);
             }
           }
           if (!ok) {
             violations.push_back(RuleViolation{
                 side_name, rule.id, std::string(rule_kind_str(rule.kind)),
-                rec_idx, rec.line_no, key, missing_field,
-                "Missing or non-numeric conservation operand '" + missing_field + "'",
-                "<missing>", "numeric value"});
+                rec_idx, rec.line_no, key, bad_field,
+                "Missing or non-numeric conservation operand '" + bad_field + "'",
+                bad_observed, "numeric value"});
             break;
           }
           const BigDecimal residual = BigDecimal::AbsDiff(lhs_sum, rhs_sum);
-          const BigDecimal tol = BigDecimal::Parse(rule.tol).value_or(zero);
+          const BigDecimal& tol = *cached_tol;
           if (BigDecimal::Compare(residual, tol) > 0) {
             violations.push_back(RuleViolation{
                 side_name, rule.id, std::string(rule_kind_str(rule.kind)),
@@ -372,59 +425,58 @@ std::vector<RuleViolation> EvaluateRules(const TraceStream& stream,
           break;
         }
         case RuleKind::Bounds: {
-          auto val = extract_decimal(rec.data, rule.field);
-          if (!val.has_value()) {
+          auto val = extract_decimal_detailed(rec.data, rule.field);
+          if (!val.value.has_value()) {
             violations.push_back(RuleViolation{
                 side_name, rule.id, std::string(rule_kind_str(rule.kind)),
                 rec_idx, rec.line_no, key, rule.field,
                 "Missing or non-numeric field '" + rule.field + "' for bounds check",
-                "<missing>", "numeric value"});
+                val.observed_error, "numeric value"});
             break;
           }
-          const auto min_d = rule.min_value.has_value() ? BigDecimal::Parse(*rule.min_value) : std::nullopt;
-          const auto max_d = rule.max_value.has_value() ? BigDecimal::Parse(*rule.max_value) : std::nullopt;
-          if ((min_d.has_value() && *val < *min_d) || (max_d.has_value() && *val > *max_d)) {
-            std::string range = "[" + (min_d ? min_d->ToString() : "-inf") + ", " +
-                                (max_d ? max_d->ToString() : "+inf") + "]";
+          if ((cached_min.has_value() && *val.value < *cached_min) ||
+              (cached_max.has_value() && *val.value > *cached_max)) {
+            std::string range = "[" + (cached_min ? cached_min->ToString() : "-inf") + ", " +
+                                (cached_max ? cached_max->ToString() : "+inf") + "]";
             violations.push_back(RuleViolation{
                 side_name, rule.id, std::string(rule_kind_str(rule.kind)),
                 rec_idx, rec.line_no, key, rule.field,
-                "Field '" + rule.field + "' = " + val->ToString() + " outside bounds " + range,
-                val->ToString(), range});
+                "Field '" + rule.field + "' = " + val.value->ToString() + " outside bounds " + range,
+                val.value->ToString(), range});
           }
           break;
         }
         case RuleKind::NonNegative: {
-          auto val = extract_decimal(rec.data, rule.field);
-          if (!val.has_value()) {
+          auto val = extract_decimal_detailed(rec.data, rule.field);
+          if (!val.value.has_value()) {
             violations.push_back(RuleViolation{
                 side_name, rule.id, std::string(rule_kind_str(rule.kind)),
                 rec_idx, rec.line_no, key, rule.field,
                 "Missing or non-numeric field '" + rule.field + "' for non-negative check",
-                "<missing>", ">= 0"});
+                val.observed_error, ">= 0"});
             break;
           }
-          if (*val < zero) {
+          if (*val.value < zero) {
             violations.push_back(RuleViolation{
                 side_name, rule.id, std::string(rule_kind_str(rule.kind)),
                 rec_idx, rec.line_no, key, rule.field,
-                "Field '" + rule.field + "' = " + val->ToString() + " is negative",
-                val->ToString(), ">= 0"});
+                "Field '" + rule.field + "' = " + val.value->ToString() + " is negative",
+                val.value->ToString(), ">= 0"});
           }
           break;
         }
         case RuleKind::Monotonic: {
-          auto val = extract_decimal(rec.data, rule.field);
-          if (!val.has_value()) {
+          auto val = extract_decimal_detailed(rec.data, rule.field);
+          if (!val.value.has_value()) {
             violations.push_back(RuleViolation{
                 side_name, rule.id, std::string(rule_kind_str(rule.kind)),
                 rec_idx, rec.line_no, key, rule.field,
                 "Missing or non-numeric field '" + rule.field + "' for monotonic check",
-                "<missing>", "numeric value"});
+                val.observed_error, "numeric value"});
             break;
           }
           if (prev_mono.has_value()) {
-            const int cmp = BigDecimal::Compare(*val, *prev_mono);
+            const int cmp = BigDecimal::Compare(*val.value, *prev_mono);
             bool ok = true;
             std::string op_desc;
             switch (rule.direction) {
@@ -449,12 +501,12 @@ std::vector<RuleViolation> EvaluateRules(const TraceStream& stream,
               violations.push_back(RuleViolation{
                   side_name, rule.id, std::string(rule_kind_str(rule.kind)),
                   rec_idx, rec.line_no, key, rule.field,
-                  "Monotonicity violated on '" + rule.field + "': " + val->ToString() +
+                  "Monotonicity violated on '" + rule.field + "': " + val.value->ToString() +
                       " (expected " + op_desc + ")",
-                  val->ToString(), op_desc});
+                  val.value->ToString(), op_desc});
             }
           }
-          prev_mono = *val;
+          prev_mono = *val.value;
           break;
         }
         case RuleKind::RequiredFields: {

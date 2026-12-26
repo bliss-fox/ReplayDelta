@@ -10,12 +10,29 @@ Compare arbitrary JSONL/JSON traces with exact arbitrary-precision tolerances an
 
 ## Quick Start (Zero-Setup Native CMake)
 
-Lightweight headers/sources (`nlohmann/json`, `mcap`, `liquibook`) are vendored directly under `third_party/`. `sqlite3` (3.50.4) and `Catch2` (v3.16.1, tests only) are resolved automatically via CMake `FetchContent` (or reused from a local cache / `-DREPLAYDELTA_USE_SYSTEM_SQLITE=ON`). No Python scripts or preset wrappers are required.
+Lightweight headers/sources (`nlohmann/json`, `mcap`, `liquibook`) are vendored directly under `third_party/`. `sqlite3` (3.50.4, when recovery is enabled) is fetched via CMake `FetchContent` (or reused from a local cache / `-DREPLAYDELTA_USE_SYSTEM_SQLITE=ON`), and `Catch2` (v3.16.1, tests only) is downloaded via CMake `file(DOWNLOAD)` with SHA-256 verification. No Python scripts or preset wrappers are required.
 
 ```bash
-cmake -B build -DCMAKE_BUILD_TYPE=Release
+# Single-config generator (Linux / macOS / Windows Developer Prompt with Ninja)
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
+```
+
+On Windows with the default Visual Studio multi-config generator (without Ninja):
+
+```powershell
+cmake -B build
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
+```
+
+Optional lean core build (omits Liquibook, MCAP, and SQLite3 completely):
+
+```bash
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DREPLAYDELTA_ENABLE_ORDERBOOK=OFF \
+  -DREPLAYDELTA_ENABLE_RECOVERY=OFF
 ```
 
 Install the binary, example cases, and documentation:
@@ -23,6 +40,8 @@ Install the binary, example cases, and documentation:
 ```bash
 cmake --install build --prefix ./install
 ```
+
+> **Windows runtime note**: Prebuilt Windows binaries compiled with MSVC use the dynamic C++ runtime (`/MD`) and require the Microsoft Visual C++ Redistributable (`vcruntime140.dll` / `msvcp140.dll`).
 
 Check version:
 
@@ -95,9 +114,11 @@ Minimizes a failing trace with dependency-aware `ddmin` and writes a **directly 
   --case cases/four_orders_buyer_swap/case.json \
   --out-dir out/ob_compare
 
-# Run 100-equal-price-buys SQLite WAL crash/checkpoint/idempotency recovery suite in-process
+# Run 100-equal-price-buys SQLite WAL rollback/reopen/checkpoint/idempotency/conflict recovery suite in-process
 ./build/replaydelta orderbook recover --out-dir out/ob_recover
 ```
+
+> **Recovery scope note**: `orderbook recover` verifies in-process SQLite WAL (`synchronous=FULL`) transaction rollback, coordinator fencing, checkpoint restore, WAL suffix replay, idempotent request-key reuse, and payload-conflict rejection against an uninterrupted baseline (it does not simulate OS `SIGKILL` or hardware power-loss `fsync` tearing). Both `orderbook` and `recover` can be omitted at configure time via `-DREPLAYDELTA_ENABLE_ORDERBOOK=OFF` and `-DREPLAYDELTA_ENABLE_RECOVERY=OFF`.
 
 ### 5. `genesis` — Generalized Genesis `world_release` Comparison
 

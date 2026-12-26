@@ -18,11 +18,14 @@ struct ExternalProcessSpec {
   std::map<std::string, std::string> placeholders;
   std::optional<std::filesystem::path> working_dir;
   uint64_t timeout_ms{30000}; // 0 => wait indefinitely.
+  size_t max_output_bytes{64ULL * 1024ULL * 1024ULL}; // Per-stream capture cap (0 => unlimited).
 };
 
 struct ExternalProcessResult {
   bool launched{false};
   bool timed_out{false};
+  bool stdout_truncated{false};
+  bool stderr_truncated{false};
   int exit_code{-1};
   double duration_ms{0.0};
   std::string resolved_command;

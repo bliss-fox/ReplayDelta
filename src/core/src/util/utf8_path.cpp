@@ -1,5 +1,16 @@
 #include "replaydelta/core/util/utf8_path.hpp"
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
+#include <limits>
 #include <string>
 
 namespace replaydelta::core {
@@ -20,6 +31,31 @@ std::string PathToUtf8(const std::filesystem::path& path) {
 std::string PathFilenameUtf8(const std::filesystem::path& path) {
   return PathToUtf8(path.filename());
 }
+
+#ifdef _WIN32
+std::optional<std::string> WideToUtf8(std::wstring_view wide) {
+  if (wide.empty()) {
+    return std::string{};
+  }
+  if (wide.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
+    return std::nullopt;
+  }
+  const int needed = WideCharToMultiByte(
+      CP_UTF8, WC_ERR_INVALID_CHARS, wide.data(), static_cast<int>(wide.size()),
+      nullptr, 0, nullptr, nullptr);
+  if (needed <= 0) {
+    return std::nullopt;
+  }
+  std::string out(static_cast<size_t>(needed), '\0');
+  const int written = WideCharToMultiByte(
+      CP_UTF8, WC_ERR_INVALID_CHARS, wide.data(), static_cast<int>(wide.size()),
+      out.data(), needed, nullptr, nullptr);
+  if (written != needed) {
+    return std::nullopt;
+  }
+  return out;
+}
+#endif
 
 std::string DetectCompilerVersion() {
 #if defined(_MSC_VER)

@@ -68,6 +68,10 @@ int HandleDiffCommand(const std::vector<std::string>& args) {
   }
 
   std::string err;
+  if (!ValidateCommonOutputOptions(out_opts, err)) {
+    std::cerr << "Error: " << err << "\n";
+    return 2;
+  }
   replaydelta::core::TraceStream baseline;
   replaydelta::core::TraceStream candidate;
   if (!replaydelta::core::LoadTraceFromFile(replaydelta::core::PathFromUtf8(positional[0]), baseline, err)) {

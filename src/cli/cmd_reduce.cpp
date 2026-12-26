@@ -1,7 +1,12 @@
 #include "cmd_reduce.hpp"
 
 #include "cli_platform.hpp"
+#ifndef REPLAYDELTA_HAS_ORDERBOOK
+#define REPLAYDELTA_HAS_ORDERBOOK 1
+#endif
+#if REPLAYDELTA_HAS_ORDERBOOK
 #include "replaydelta/adapters/orderbook/orderbook_runner.hpp"
+#endif
 #include "replaydelta/core/process/external_process.hpp"
 #include "replaydelta/core/trace/diff_engine.hpp"
 #include "replaydelta/core/trace/rule_engine.hpp"
@@ -9,7 +14,6 @@
 #include "replaydelta/core/trace/trace_reducer.hpp"
 #include "replaydelta/core/util/utf8_path.hpp"
 
-#include <chrono>
 #include <filesystem>
 #include <iostream>
 #include <system_error>
@@ -31,70 +35,105 @@ void print_reduce_usage() {
             << "  --candidate-cmd <cmd>         Candidate command template (supports {input}, {output})\n"
             << "  --out <minimal.jsonl>         Output path for minimal runnable trace file\n"
             << "  --dep-key <field>             Group records sharing this key as atomic dependency units\n"
+            << "  --cwd <dir>                   Working directory for child processes\n"
             << "  --max-evals <N>               Maximum ddmin predicate evaluations (default: 500)\n"
             << "  --timeout-ms <N>              Per-process timeout in milliseconds (default: 30000)\n"
+            << "  --match-verdict-only          Relax ddmin signature matching to verdict-only\n"
             << "  --orderbook-case <case.json>  Reduce an OrderBook case in-process -> reduced_case.json + .mcap\n"
             << "  (plus diff/rule/output options: --key, --tol, --rel-tol, --field-tol, --ignore,\n"
-            << "   --rules, --out-dir, --html, --no-html, --export-tracedesk, --json)\n";
+            << "   --rules, --out-dir, --html, --no-html, --html-out, --export-tracedesk, --json)\n";
+}
+
+struct FailureSignature {
+  replaydelta::core::Verdict verdict{replaydelta::core::Verdict::Match};
+  std::optional<std::string> diff_field_path;
+  std::optional<std::string> missing_record_status;
+  std::optional<std::string> violation_rule_id;
+};
+
+FailureSignature capture_failure_signature(const replaydelta::core::DiffReport& rep) {
+  FailureSignature sig;
+  sig.verdict = rep.verdict;
+  if (rep.verdict == replaydelta::core::Verdict::Diff) {
+    if (rep.first_output_diff.has_value()) {
+      sig.diff_field_path = rep.first_output_diff->field_path;
+    } else {
+      for (const auto& rec : rep.records) {
+        if (rec.status == "missing_candidate" || rec.status == "missing_baseline") {
+          sig.missing_record_status = rec.status;
+          break;
+        }
+      }
+    }
+  } else if (rep.verdict == replaydelta::core::Verdict::RuleViolation) {
+    if (!rep.violations.empty()) {
+      sig.violation_rule_id = rep.violations.front().rule_id;
+    }
+  }
+  return sig;
+}
+
+bool matches_failure_signature(const replaydelta::core::DiffReport& rep,
+                               const FailureSignature& target,
+                               bool match_verdict_only) {
+  if (rep.verdict != target.verdict) {
+    return false;
+  }
+  if (match_verdict_only) {
+    return true;
+  }
+  if (target.verdict == replaydelta::core::Verdict::Diff) {
+    if (target.diff_field_path.has_value()) {
+      return rep.first_output_diff.has_value() &&
+             rep.first_output_diff->field_path == *target.diff_field_path;
+    }
+    if (target.missing_record_status.has_value()) {
+      for (const auto& rec : rep.records) {
+        if (rec.status == *target.missing_record_status) {
+          return true;
+        }
+      }
+      return false;
+    }
+  } else if (target.verdict == replaydelta::core::Verdict::RuleViolation) {
+    if (target.violation_rule_id.has_value()) {
+      return !rep.violations.empty() &&
+             rep.violations.front().rule_id == *target.violation_rule_id;
+    }
+  }
+  return true;
 }
 
 bool run_pair_on_trace_file(const std::filesystem::path& input_file,
                             const std::filesystem::path& scratch_dir,
                             const std::string& baseline_cmd,
                             const std::string& candidate_cmd,
+                            const std::optional<std::filesystem::path>& cwd,
                             uint64_t timeout_ms,
                             const replaydelta::core::DiffConfig& diff_cfg,
                             const std::vector<replaydelta::core::RuleSpec>& rules,
                             replaydelta::core::DiffReport& out_report,
                             std::string& error) {
-  auto run_one = [&](const std::string& side, const std::string& tmpl,
-                     const std::filesystem::path& out_file,
-                     replaydelta::core::TraceStream& out_stream,
-                     double& out_ms,
-                     std::string& out_cmd) -> bool {
-    const bool uses_out = (tmpl.find("{output}") != std::string::npos);
-    replaydelta::core::ExternalProcessSpec spec;
-    spec.command_template = tmpl;
-    spec.timeout_ms = timeout_ms;
-    spec.placeholders["input"] = replaydelta::core::PathToUtf8(input_file);
-    if (uses_out) {
-      std::error_code ec;
-      std::filesystem::remove(out_file, ec);
-      spec.placeholders["output"] = replaydelta::core::PathToUtf8(out_file);
-    }
-    const auto proc = replaydelta::core::RunExternalCommand(spec);
-    out_ms = proc.duration_ms;
-    out_cmd = proc.resolved_command;
-    if (!proc.launched || proc.timed_out || proc.exit_code != 0) {
-      error = side + " failed (exit=" + std::to_string(proc.exit_code) + "): " + proc.error_message;
-      return false;
-    }
-    if (uses_out) {
-      return replaydelta::core::LoadTraceFromFile(out_file, out_stream, error);
-    }
-    return replaydelta::core::LoadTraceFromString(proc.stdout_text, side + ":stdout", out_stream, error);
-  };
-
+  replaydelta::core::ExternalProcessResult base_proc;
+  replaydelta::core::ExternalProcessResult cand_proc;
   replaydelta::core::TraceStream base_s;
   replaydelta::core::TraceStream cand_s;
-  double base_ms = 0.0;
-  double cand_ms = 0.0;
-  std::string base_resolved;
-  std::string cand_resolved;
 
-  if (!run_one("baseline", baseline_cmd, scratch_dir / "base_out.jsonl", base_s, base_ms, base_resolved)) {
+  if (!ExecuteSideCommand("baseline", baseline_cmd, input_file, scratch_dir / "base_out.jsonl",
+                          cwd, timeout_ms, base_proc, base_s, error)) {
     return false;
   }
-  if (!run_one("candidate", candidate_cmd, scratch_dir / "cand_out.jsonl", cand_s, cand_ms, cand_resolved)) {
+  if (!ExecuteSideCommand("candidate", candidate_cmd, input_file, scratch_dir / "cand_out.jsonl",
+                          cwd, timeout_ms, cand_proc, cand_s, error)) {
     return false;
   }
   if (!replaydelta::core::DiffEngine::Compare(base_s, cand_s, diff_cfg, rules, out_report, error)) {
     return false;
   }
-  out_report.baseline_command = base_resolved;
-  out_report.candidate_command = cand_resolved;
-  out_report.baseline_duration_ms = base_ms;
-  out_report.candidate_duration_ms = cand_ms;
+  out_report.baseline_command = base_proc.resolved_command;
+  out_report.candidate_command = cand_proc.resolved_command;
+  out_report.baseline_duration_ms = base_proc.duration_ms;
+  out_report.candidate_duration_ms = cand_proc.duration_ms;
   return true;
 }
 
@@ -107,8 +146,12 @@ int HandleReduceCommand(const std::vector<std::string>& args) {
   std::optional<std::string> candidate_cmd;
   std::optional<std::string> out_trace_path;
   std::optional<std::string> dep_key;
+  std::optional<std::filesystem::path> cwd;
   uint64_t max_evals = 500;
+  bool max_evals_set = false;
   uint64_t timeout_ms = 30000;
+  bool timeout_ms_set = false;
+  bool match_verdict_only = false;
 
   replaydelta::core::DiffConfig diff_cfg;
   std::optional<std::string> rules_path;
@@ -162,6 +205,12 @@ int HandleReduceCommand(const std::vector<std::string>& args) {
       dep_key = *v;
       continue;
     }
+    if (args[i] == "--cwd") {
+      const auto* v = need_val("--cwd");
+      if (!v) return 2;
+      cwd = replaydelta::core::PathFromUtf8(*v);
+      continue;
+    }
     if (args[i] == "--max-evals") {
       const auto* v = need_val("--max-evals");
       if (!v) return 2;
@@ -169,6 +218,7 @@ int HandleReduceCommand(const std::vector<std::string>& args) {
         std::cerr << "Error: invalid --max-evals\n";
         return 2;
       }
+      max_evals_set = true;
       continue;
     }
     if (args[i] == "--timeout-ms") {
@@ -178,6 +228,11 @@ int HandleReduceCommand(const std::vector<std::string>& args) {
         std::cerr << "Error: invalid --timeout-ms\n";
         return 2;
       }
+      timeout_ms_set = true;
+      continue;
+    }
+    if (args[i] == "--match-verdict-only") {
+      match_verdict_only = true;
       continue;
     }
     bool ok = true;
@@ -194,9 +249,48 @@ int HandleReduceCommand(const std::vector<std::string>& args) {
   }
 
   std::string err;
+  if (!ValidateCommonOutputOptions(out_opts, err)) {
+    std::cerr << "Error: " << err << "\n";
+    return 2;
+  }
 
   // Mode 2: OrderBook in-process reduction
   if (orderbook_case.has_value()) {
+#if !REPLAYDELTA_HAS_ORDERBOOK
+    (void)max_evals_set;
+    (void)timeout_ms_set;
+    std::cerr << "Error: OrderBook support disabled in this build; rebuild with -DREPLAYDELTA_ENABLE_ORDERBOOK=ON\n";
+    return 2;
+#else
+    std::vector<std::string> unsupported;
+    if (input_path.has_value()) unsupported.push_back("--input");
+    if (baseline_cmd.has_value()) unsupported.push_back("--baseline-cmd");
+    if (candidate_cmd.has_value()) unsupported.push_back("--candidate-cmd");
+    if (out_trace_path.has_value()) unsupported.push_back("--out");
+    if (dep_key.has_value()) unsupported.push_back("--dep-key");
+    if (cwd.has_value()) unsupported.push_back("--cwd");
+    if (max_evals_set) unsupported.push_back("--max-evals");
+    if (timeout_ms_set) unsupported.push_back("--timeout-ms");
+    if (match_verdict_only) unsupported.push_back("--match-verdict-only");
+    if (diff_cfg.key_field.has_value()) unsupported.push_back("--key");
+    if (diff_cfg.abs_tol.has_value()) unsupported.push_back("--tol");
+    if (diff_cfg.rel_tol.has_value()) unsupported.push_back("--rel-tol");
+    if (!diff_cfg.field_abs_tols.empty()) unsupported.push_back("--field-tol");
+    if (!diff_cfg.field_rel_tols.empty()) unsupported.push_back("--field-rel-tol");
+    if (!diff_cfg.ignore_fields.empty()) unsupported.push_back("--ignore");
+    if (!diff_cfg.input_fields.empty()) unsupported.push_back("--input-fields");
+    if (rules_path.has_value()) unsupported.push_back("--rules");
+    if (diff_cfg.chunk_size > 0) unsupported.push_back("--chunk-size");
+    if (diff_cfg.require_end_marker) unsupported.push_back("--require-end-marker");
+    if (!unsupported.empty()) {
+      std::cerr << "Error: option(s) not supported with --orderbook-case:";
+      for (const auto& u : unsupported) {
+        std::cerr << " " << u;
+      }
+      std::cerr << "\n";
+      return 2;
+    }
+
     if (!out_opts.out_dir.has_value()) {
       std::cerr << "Error: --orderbook-case reduction requires --out-dir <dir>\n";
       return 2;
@@ -215,6 +309,7 @@ int HandleReduceCommand(const std::vector<std::string>& args) {
       return 2;
     }
     return report.exit_code;
+#endif
   }
 
   // Mode 1: Generic runnable trace reduction via external commands
@@ -223,6 +318,13 @@ int HandleReduceCommand(const std::vector<std::string>& args) {
     std::cerr << "Error: reduce requires --input, --baseline-cmd, --candidate-cmd, and --out "
                  "(or --orderbook-case with --out-dir)\n";
     print_reduce_usage();
+    return 2;
+  }
+
+  const bool base_has_input = (baseline_cmd->find("{input}") != std::string::npos);
+  const bool cand_has_input = (candidate_cmd->find("{input}") != std::string::npos);
+  if (!base_has_input && !cand_has_input) {
+    std::cerr << "Error: --baseline-cmd and/or --candidate-cmd must reference {input} for trace reduction\n";
     return 2;
   }
 
@@ -240,37 +342,31 @@ int HandleReduceCommand(const std::vector<std::string>& args) {
     }
   }
 
-  const std::filesystem::path scratch = MakeUniqueScratchDir("replaydelta_reduce");
+  ScratchDirGuard scratch_guard(MakeUniqueScratchDir("replaydelta_reduce"), true);
   std::error_code ec;
-  std::filesystem::create_directories(scratch, ec);
+  std::filesystem::create_directories(scratch_guard.path(), ec);
   if (ec) {
     std::cerr << "Error: failed creating scratch directory '"
-              << replaydelta::core::PathToUtf8(scratch) << "': " << ec.message() << "\n";
+              << replaydelta::core::PathToUtf8(scratch_guard.path()) << "': " << ec.message() << "\n";
     return 2;
   }
 
-  auto cleanup = [&]() {
-    std::error_code rm_ec;
-    std::filesystem::remove_all(scratch, rm_ec);
-  };
-
-  // Run full input first to capture target verdict.
+  // Run full input first to capture target failure signature.
   replaydelta::core::DiffReport full_report;
-  if (!run_pair_on_trace_file(replaydelta::core::PathFromUtf8(*input_path), scratch,
-                              *baseline_cmd, *candidate_cmd, timeout_ms, diff_cfg, rules,
+  if (!run_pair_on_trace_file(replaydelta::core::PathFromUtf8(*input_path), scratch_guard.path(),
+                              *baseline_cmd, *candidate_cmd, cwd, timeout_ms, diff_cfg, rules,
                               full_report, err)) {
-    cleanup();
     std::cerr << "Error: baseline/candidate failed on full input: " << err << "\n";
     return 2;
   }
   if (full_report.verdict == replaydelta::core::Verdict::Match) {
-    cleanup();
     std::cerr << "Error: original trace produces MATCH (nothing to reduce)\n";
     return 2;
   }
 
-  const replaydelta::core::Verdict target_verdict = full_report.verdict;
-  const std::filesystem::path cand_input_file = scratch / "candidate_input.jsonl";
+  const FailureSignature target_sig = capture_failure_signature(full_report);
+  const std::filesystem::path cand_input_file =
+      scratch_guard.path() / (input_stream.was_json_array ? "candidate_input.json" : "candidate_input.jsonl");
 
   replaydelta::core::TraceReduceConfig red_cfg;
   red_cfg.dep_key_field = dep_key;
@@ -280,45 +376,43 @@ int HandleReduceCommand(const std::vector<std::string>& args) {
       input_stream.records, red_cfg,
       [&](const std::vector<replaydelta::core::TraceRecord>& sub) -> bool {
         std::string sub_err;
-        if (!replaydelta::core::WriteTraceToFile(cand_input_file, sub, input_stream.has_end_marker, sub_err)) {
+        if (!replaydelta::core::WriteTraceToFile(
+                cand_input_file, sub, input_stream.has_end_marker, sub_err, input_stream.was_json_array)) {
           return false;
         }
         replaydelta::core::DiffReport sub_rep;
-        if (!run_pair_on_trace_file(cand_input_file, scratch, *baseline_cmd, *candidate_cmd,
-                                    timeout_ms, diff_cfg, rules, sub_rep, sub_err)) {
+        if (!run_pair_on_trace_file(cand_input_file, scratch_guard.path(), *baseline_cmd, *candidate_cmd,
+                                    cwd, timeout_ms, diff_cfg, rules, sub_rep, sub_err)) {
           return false;
         }
-        return sub_rep.verdict == target_verdict;
+        return matches_failure_signature(sub_rep, target_sig, match_verdict_only);
       });
 
   if (!red_res.reproduced_original) {
-    cleanup();
     std::cerr << "Error: reduction failed: " << red_res.error_message << "\n";
     return 2;
   }
 
-  // Write the minimal runnable trace file to --out.
+  // Write the minimal runnable trace file to --out in original trace format (JSON array or JSONL).
   const std::filesystem::path out_file = replaydelta::core::PathFromUtf8(*out_trace_path);
-  if (!replaydelta::core::WriteTraceToFile(out_file, red_res.reduced_records, input_stream.has_end_marker, err)) {
-    cleanup();
+  if (!replaydelta::core::WriteTraceToFile(
+          out_file, red_res.reduced_records, input_stream.has_end_marker, err, input_stream.was_json_array)) {
     std::cerr << "Error: " << err << "\n";
     return 2;
   }
 
   // Final re-verification directly against the written --out file!
   replaydelta::core::DiffReport final_report;
-  if (!run_pair_on_trace_file(out_file, scratch, *baseline_cmd, *candidate_cmd,
-                              timeout_ms, diff_cfg, rules, final_report, err)) {
-    cleanup();
+  if (!run_pair_on_trace_file(out_file, scratch_guard.path(), *baseline_cmd, *candidate_cmd,
+                              cwd, timeout_ms, diff_cfg, rules, final_report, err)) {
     std::cerr << "Error: final re-verification of minimal trace failed: " << err << "\n";
     return 2;
   }
-  cleanup();
 
   final_report.mode = "reduce";
   replaydelta::core::ReductionSummary rs;
   rs.reproduced_original = red_res.reproduced_original;
-  rs.reduced_verified = (final_report.verdict == target_verdict);
+  rs.reduced_verified = matches_failure_signature(final_report, target_sig, match_verdict_only);
   rs.original_record_count = red_res.original_record_count;
   rs.reduced_record_count = red_res.reduced_record_count;
   rs.evaluations = red_res.evaluations;
@@ -332,8 +426,8 @@ int HandleReduceCommand(const std::vector<std::string>& args) {
   }
   if (!final_report.reduction->reduced_verified) {
     std::cerr << "Error: minimized trace '" << *out_trace_path
-              << "' did not reproduce target verdict '"
-              << replaydelta::core::to_string(target_verdict) << "' on final re-verification (got '"
+              << "' did not reproduce target failure signature (verdict '"
+              << replaydelta::core::to_string(target_sig.verdict) << "') on final re-verification (got '"
               << replaydelta::core::to_string(final_report.verdict) << "')\n";
     return 2;
   }

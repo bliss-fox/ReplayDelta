@@ -11,6 +11,9 @@ namespace replaydelta::adapters::orderbook {
 
 class IOrderBookAdapter;
 
+// Constructs standardized BuildMetadata for an OrderBook run.
+BuildMetadata MakeOrderBookBuildMetadata(const SideConfig& cfg);
+
 // Creates an OrderBook adapter instance from SideConfig ("liquibook_v2" or "reference_book").
 std::unique_ptr<IOrderBookAdapter> CreateOrderBookAdapter(const SideConfig& cfg, std::string& error);
 

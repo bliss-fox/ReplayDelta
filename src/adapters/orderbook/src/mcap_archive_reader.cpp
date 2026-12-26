@@ -219,9 +219,15 @@ bool decode_rd_order_mcap_v1(const RawMessageItem& raw,
   }
 
   std::string order_id;
-  if (!extract_strict_string(j, "order_id", order_id, field_err) || order_id.empty()) {
+  field_err.clear();
+  if (!extract_strict_string(j, "order_id", order_id, field_err)) {
     error_code = "InvalidInputRecord";
-    error_msg = (order_id.empty() ? "order_id must not be empty" : field_err) + " at " + raw_locator;
+    error_msg = field_err + " at " + raw_locator;
+    return false;
+  }
+  if (order_id.empty()) {
+    error_code = "InvalidInputRecord";
+    error_msg = "order_id must not be empty at " + raw_locator;
     return false;
   }
 
@@ -400,6 +406,13 @@ ArchiveReadResult McapArchiveReader::ReadCommands(const CaseManifest& manifest,
       return make_container_error(std::move(container_err));
     }
 
+    if (ordered_items.size() != file_order_items.size()) {
+      return make_container_error(
+          "MCAP index inconsistency: LogTimeOrder yielded " +
+          std::to_string(ordered_items.size()) + " message(s) vs FileOrder " +
+          std::to_string(file_order_items.size()) + " message(s)");
+    }
+
     for (auto& item : ordered_items) {
       RawLocatorKey key{item.channel_name, item.sequence, item.log_time_ns, item.payload_bytes};
       auto it = file_ord_queues.find(key);
@@ -409,6 +422,14 @@ ArchiveReadResult McapArchiveReader::ReadCommands(const CaseManifest& manifest,
       }
       item.file_ord = it->second.front();
       it->second.pop_front();
+    }
+
+    for (const auto& [key, q] : file_ord_queues) {
+      (void)key;
+      if (!q.empty()) {
+        return make_container_error(
+            "MCAP index inconsistency: FileOrder pass contained message(s) omitted by LogTimeOrder");
+      }
     }
   } else {
     ordered_items = std::move(file_order_items);

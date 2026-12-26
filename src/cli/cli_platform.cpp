@@ -25,24 +25,6 @@
 namespace replaydelta::cli {
 
 #ifdef _WIN32
-namespace {
-
-std::optional<std::string> wide_to_utf8(std::wstring_view wide) {
-  if (wide.empty()) return std::string{};
-  const int needed = WideCharToMultiByte(
-      CP_UTF8, WC_ERR_INVALID_CHARS, wide.data(), static_cast<int>(wide.size()),
-      nullptr, 0, nullptr, nullptr);
-  if (needed <= 0) return std::nullopt;
-  std::string out(static_cast<size_t>(needed), '\0');
-  const int written = WideCharToMultiByte(
-      CP_UTF8, WC_ERR_INVALID_CHARS, wide.data(), static_cast<int>(wide.size()),
-      out.data(), needed, nullptr, nullptr);
-  if (written != needed) return std::nullopt;
-  return out;
-}
-
-} // namespace
-
 void InitializeUtf8Console() {
   SetConsoleOutputCP(CP_UTF8);
   SetConsoleCP(CP_UTF8);
@@ -59,7 +41,7 @@ std::vector<std::string> GetCommandLineArgsUtf8(int argc, char** argv) {
   }
   args.reserve(static_cast<size_t>(wargc > 0 ? wargc : 0));
   for (int i = 0; i < wargc; ++i) {
-    auto utf8 = wide_to_utf8(argv_w[i]);
+    auto utf8 = replaydelta::core::WideToUtf8(argv_w[i]);
     args.push_back(utf8.has_value() ? std::move(*utf8) : std::string{});
   }
   LocalFree(argv_w);
@@ -227,10 +209,12 @@ bool TryParseCommonDiffFlag(const std::vector<std::string>& args,
   }
   if (a == "--html") {
     out_opts.emit_html = true;
+    out_opts.html_requested = true;
     return true;
   }
   if (a == "--no-html") {
     out_opts.emit_html = false;
+    out_opts.html_requested = false;
     return true;
   }
   if (a == "--html-out") {
@@ -251,9 +235,115 @@ bool TryParseCommonDiffFlag(const std::vector<std::string>& args,
   return false;
 }
 
+bool ValidateCommonOutputOptions(const CommonOutputOptions& opts, std::string& error) {
+  if (opts.html_requested && !opts.out_dir.has_value() && !opts.html_out.has_value()) {
+    error = "--html requires --out-dir <dir> or --html-out <file.html>";
+    return false;
+  }
+  return true;
+}
+
+bool ExecuteSideCommand(const std::string& side_name,
+                        const std::string& cmd_template,
+                        const std::optional<std::filesystem::path>& input_path,
+                        const std::filesystem::path& output_file_path,
+                        const std::optional<std::filesystem::path>& cwd,
+                        uint64_t timeout_ms,
+                        replaydelta::core::ExternalProcessResult& out_proc,
+                        replaydelta::core::TraceStream& out_stream,
+                        std::string& error) {
+  const bool uses_output_file = (cmd_template.find("{output}") != std::string::npos);
+
+  replaydelta::core::ExternalProcessSpec spec;
+  spec.command_template = cmd_template;
+  spec.working_dir = cwd;
+  spec.timeout_ms = timeout_ms;
+
+  if (input_path.has_value()) {
+    std::filesystem::path resolved_in = *input_path;
+    if (cwd.has_value() || resolved_in.is_relative()) {
+      std::error_code abs_ec;
+      const auto abs_in = std::filesystem::absolute(resolved_in, abs_ec);
+      if (abs_ec) {
+        error = side_name + " failed resolving input path '" +
+                replaydelta::core::PathToUtf8(resolved_in) + "': " + abs_ec.message();
+        return false;
+      }
+      resolved_in = abs_in;
+    }
+    spec.placeholders["input"] = replaydelta::core::PathToUtf8(resolved_in);
+  }
+
+  std::filesystem::path resolved_out = output_file_path;
+  if (uses_output_file) {
+    if (cwd.has_value() || resolved_out.is_relative()) {
+      std::error_code abs_ec;
+      const auto abs_out = std::filesystem::absolute(resolved_out, abs_ec);
+      if (abs_ec) {
+        error = side_name + " failed resolving output path '" +
+                replaydelta::core::PathToUtf8(resolved_out) + "': " + abs_ec.message();
+        return false;
+      }
+      resolved_out = abs_out;
+    }
+    spec.placeholders["output"] = replaydelta::core::PathToUtf8(resolved_out);
+    std::error_code ec;
+    if (resolved_out.has_parent_path()) {
+      std::filesystem::create_directories(resolved_out.parent_path(), ec);
+      if (ec) {
+        error = side_name + " failed creating output directory '" +
+                replaydelta::core::PathToUtf8(resolved_out.parent_path()) + "': " + ec.message();
+        return false;
+      }
+    }
+    std::filesystem::remove(resolved_out, ec);
+  }
+
+  out_proc = replaydelta::core::RunExternalCommand(spec);
+  if (!out_proc.launched) {
+    error = side_name + " command failed to launch (" + out_proc.resolved_command + "): " + out_proc.error_message;
+    return false;
+  }
+  if (out_proc.timed_out) {
+    error = side_name + " command timed out (" + out_proc.resolved_command + "): " + out_proc.error_message;
+    return false;
+  }
+  if (out_proc.exit_code != 0) {
+    error = side_name + " command exited with code " + std::to_string(out_proc.exit_code) +
+            " (" + out_proc.resolved_command + ")";
+    if (!out_proc.stderr_text.empty()) {
+      error += ": " + out_proc.stderr_text;
+    } else if (!out_proc.error_message.empty()) {
+      error += ": " + out_proc.error_message;
+    }
+    return false;
+  }
+
+  if (uses_output_file) {
+    if (!replaydelta::core::LoadTraceFromFile(resolved_out, out_stream, error)) {
+      error = side_name + " output trace load failed: " + error;
+      return false;
+    }
+  } else {
+    if (out_proc.stdout_truncated) {
+      error = side_name + " stdout trace exceeded capture limit (" +
+              std::to_string(spec.max_output_bytes) + " bytes)";
+      return false;
+    }
+    if (!replaydelta::core::LoadTraceFromString(out_proc.stdout_text, side_name + ":stdout", out_stream, error)) {
+      error = side_name + " stdout trace parse failed: " + error;
+      return false;
+    }
+  }
+  return true;
+}
+
 bool EmitReportArtifacts(const replaydelta::core::DiffReport& report,
                          const CommonOutputOptions& opts,
                          std::string& error) {
+  if (!ValidateCommonOutputOptions(opts, error)) {
+    return false;
+  }
   std::vector<std::string> artifacts;
 
   if (opts.out_dir.has_value()) {
@@ -291,7 +381,9 @@ bool EmitReportArtifacts(const replaydelta::core::DiffReport& report,
   }
 
   if (opts.print_json) {
-    std::cout << replaydelta::core::DiffReportToJson(report).dump(2) << "\n";
+    std::cout << replaydelta::core::DiffReportToJson(report).dump(
+                     2, ' ', false, nlohmann::json::error_handler_t::replace)
+              << "\n";
   } else {
     std::cout << replaydelta::core::RenderTerminalSummary(report, artifacts);
   }

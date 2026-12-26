@@ -15,31 +15,6 @@ std::string format_id(const char* prefix, size_t one_based) {
   return oss.str();
 }
 
-bool events_equal_ignoring_stream_locator(const TraceEvent& a, const TraceEvent& b) {
-  return a.run_side == b.run_side &&
-         a.input_pos == b.input_pos &&
-         a.output_ordinal == b.output_ordinal &&
-         a.biz_seq == b.biz_seq &&
-         a.event_kind == b.event_kind &&
-         a.subject_order_id == b.subject_order_id &&
-         a.counterparty_order_id == b.counterparty_order_id &&
-         a.price_ticks == b.price_ticks &&
-         a.qty_lots == b.qty_lots &&
-         a.detail == b.detail;
-}
-
-std::string summarize_command(const OrderCommand& cmd) {
-  std::ostringstream oss;
-  oss << "pos=" << cmd.input_pos
-      << " biz_seq=" << cmd.biz_seq
-      << " " << to_string(cmd.cmd_type)
-      << " " << cmd.order_id
-      << " " << to_string(cmd.side)
-      << " px=" << cmd.price_ticks
-      << " qty=" << cmd.qty_lots;
-  return oss.str();
-}
-
 std::string summarize_event(const TraceEvent& ev) {
   std::ostringstream oss;
   oss << "pos=" << ev.input_pos << "#" << ev.output_ordinal
@@ -229,10 +204,6 @@ std::string build_recommendation(AttributionStatus status,
                                  const std::vector<InvariantViolation>& baseline_violations,
                                  const std::vector<InvariantViolation>& candidate_violations) {
   switch (status) {
-    case AttributionStatus::SuspendedNonDeterministic:
-      return "Inspect clock_mode, rng_seed, concurrency, or input source differences on the non-repeatable side; "
-             "resolve the conflicting runs in repeatability_conflicts to confirm determinism before resuming "
-             "cross-version attribution.";
     case AttributionStatus::InsufficientEvidence: {
       bool has_no_index = false;
       for (const auto& u : unknown_intervals) {
@@ -316,124 +287,6 @@ std::string build_recommendation(AttributionStatus status,
 
 } // namespace
 
-std::optional<RepeatabilityConflict> VerdictEngine::CompareExecutionRecordsForRepeatability(
-    RunSide side,
-    const ExecutionRecord& run1,
-    const ExecutionRecord& run2,
-    const std::string& run1_path,
-    const std::string& run2_path) {
-  auto make_conflict = [&](const std::string& field,
-                           const std::string& s1,
-                           const std::string& s2,
-                           std::optional<uint64_t> pos = std::nullopt,
-                           std::optional<uint32_t> ord = std::nullopt,
-                           const std::string& l1 = {},
-                           const std::string& l2 = {}) -> RepeatabilityConflict {
-    RepeatabilityConflict c;
-    c.finding_id = (side == RunSide::Baseline) ? "REP-B-001" : "REP-C-001";
-    c.run_side = side;
-    c.run1_path = run1_path;
-    c.run2_path = run2_path;
-    c.field_name = field;
-    c.run1_summary = s1;
-    c.run2_summary = s2;
-    c.input_pos = pos;
-    c.output_ordinal = ord;
-    c.run1_locator = l1.empty() ? run1_path : l1;
-    c.run2_locator = l2.empty() ? run2_path : l2;
-    return c;
-  };
-
-  if (run1.mcap_read_ok != run2.mcap_read_ok) {
-    return make_conflict("mcap_read_ok",
-                         run1.mcap_read_ok ? "true" : "false",
-                         run2.mcap_read_ok ? "true" : "false");
-  }
-  if (run1.has_truncated_tail != run2.has_truncated_tail) {
-    return make_conflict("has_truncated_tail",
-                         run1.has_truncated_tail ? "true" : "false",
-                         run2.has_truncated_tail ? "true" : "false");
-  }
-  if (run1.has_clean_eof_summary != run2.has_clean_eof_summary) {
-    return make_conflict("has_clean_eof_summary",
-                         run1.has_clean_eof_summary ? "true" : "false",
-                         run2.has_clean_eof_summary ? "true" : "false");
-  }
-
-  const size_t min_cmd = std::min(run1.actual_consumed_sequence.size(),
-                                  run2.actual_consumed_sequence.size());
-  for (size_t i = 0; i < min_cmd; ++i) {
-    if (run1.actual_consumed_sequence[i] != run2.actual_consumed_sequence[i]) {
-      return make_conflict("actual_consumed_sequence",
-                           summarize_command(run1.actual_consumed_sequence[i]),
-                           summarize_command(run2.actual_consumed_sequence[i]),
-                           run1.actual_consumed_sequence[i].input_pos,
-                           std::nullopt,
-                           run1.actual_consumed_sequence[i].raw_locator,
-                           run2.actual_consumed_sequence[i].raw_locator);
-    }
-  }
-  if (run1.actual_consumed_sequence.size() != run2.actual_consumed_sequence.size()) {
-    return make_conflict("actual_consumed_sequence.size",
-                         std::to_string(run1.actual_consumed_sequence.size()),
-                         std::to_string(run2.actual_consumed_sequence.size()),
-                         static_cast<uint64_t>(min_cmd + 1));
-  }
-
-  const size_t min_ev = std::min(run1.events.size(), run2.events.size());
-  for (size_t i = 0; i < min_ev; ++i) {
-    if (!events_equal_ignoring_stream_locator(run1.events[i], run2.events[i])) {
-      return make_conflict("events",
-                           summarize_event(run1.events[i]),
-                           summarize_event(run2.events[i]),
-                           run1.events[i].input_pos,
-                           run1.events[i].output_ordinal,
-                           run1.events[i].raw_locator,
-                           run2.events[i].raw_locator);
-    }
-  }
-  if (run1.events.size() != run2.events.size()) {
-    return make_conflict("events.size",
-                         std::to_string(run1.events.size()),
-                         std::to_string(run2.events.size()));
-  }
-
-  const size_t min_mk = std::min(run1.end_markers.size(), run2.end_markers.size());
-  for (size_t i = 0; i < min_mk; ++i) {
-    if (run1.end_markers[i] != run2.end_markers[i]) {
-      return make_conflict("end_markers",
-                           std::string(to_string(run1.end_markers[i].end_status)),
-                           std::string(to_string(run2.end_markers[i].end_status)),
-                           run1.end_markers[i].input_pos);
-    }
-  }
-  if (run1.end_markers.size() != run2.end_markers.size()) {
-    return make_conflict("end_markers.size",
-                         std::to_string(run1.end_markers.size()),
-                         std::to_string(run2.end_markers.size()));
-  }
-
-  if (run1.state_samples != run2.state_samples) {
-    return make_conflict("state_samples",
-                         "samples=" + std::to_string(run1.state_samples.size()),
-                         "samples=" + std::to_string(run2.state_samples.size()));
-  }
-
-  if (run1.order_reported_active_qty != run2.order_reported_active_qty) {
-    return make_conflict("order_reported_active_qty",
-                         "orders=" + std::to_string(run1.order_reported_active_qty.size()),
-                         "orders=" + std::to_string(run2.order_reported_active_qty.size()));
-  }
-
-  if (run1.order_raw_open_qty != run2.order_raw_open_qty) {
-    return make_conflict("order_raw_open_qty",
-                         "orders=" + std::to_string(run1.order_raw_open_qty.size()),
-                         "orders=" + std::to_string(run2.order_raw_open_qty.size()));
-  }
-
-  return std::nullopt;
-}
-
 bool VerdictEngine::ValidateExecutionRecordsMatchManifest(
     const CaseManifest& manifest,
     const ExecutionRecord& baseline,
@@ -486,8 +339,7 @@ bool VerdictEngine::ValidateExecutionRecordsMatchManifest(
 ReportModel VerdictEngine::Evaluate(const CaseManifest& manifest,
                                     const ExecutionRecord& baseline,
                                     const ExecutionRecord& candidate,
-                                    const IInvariantEvaluator& invariant_evaluator,
-                                    const VerdictContext& context) const {
+                                    const IInvariantEvaluator& invariant_evaluator) const {
   ReportModel model;
   model.schema_version = std::string(kReportSchemaVersion);
   model.case_id = manifest.case_id;
@@ -497,26 +349,19 @@ ReportModel VerdictEngine::Evaluate(const CaseManifest& manifest,
   model.declared_varied_keys = manifest.declared_varied_keys;
   model.expected_invariants = manifest.expected_invariants;
 
-  model.baseline_exec_path = context.baseline_exec_path;
-  model.candidate_exec_path = context.candidate_exec_path;
-
   model.baseline_meta.build_info = baseline.build_info;
   model.baseline_meta.effective_config = baseline.effective_config;
-  model.baseline_meta.repeatability_status = baseline.repeatability_status;
   model.baseline_meta.mcap_read_ok = baseline.mcap_read_ok;
   model.baseline_meta.mcap_read_error = baseline.mcap_read_error;
   model.baseline_meta.has_clean_eof_summary = baseline.has_clean_eof_summary;
   model.baseline_meta.has_truncated_tail = baseline.has_truncated_tail;
-  model.baseline_meta.exec_path = context.baseline_exec_path;
 
   model.candidate_meta.build_info = candidate.build_info;
   model.candidate_meta.effective_config = candidate.effective_config;
-  model.candidate_meta.repeatability_status = candidate.repeatability_status;
   model.candidate_meta.mcap_read_ok = candidate.mcap_read_ok;
   model.candidate_meta.mcap_read_error = candidate.mcap_read_error;
   model.candidate_meta.has_clean_eof_summary = candidate.has_clean_eof_summary;
   model.candidate_meta.has_truncated_tail = candidate.has_truncated_tail;
-  model.candidate_meta.exec_path = context.candidate_exec_path;
 
   TraceAligner aligner;
   AlignmentResult alignment = aligner.Align(baseline, candidate);
@@ -544,27 +389,7 @@ ReportModel VerdictEngine::Evaluate(const CaseManifest& manifest,
                                     ? EvidenceCompleteness::Complete
                                     : EvidenceCompleteness::IncompleteEvidence;
 
-  // Gate A: Self-repeatability check (strict early return, cannot be overridden).
-  if (baseline.repeatability_status == RepeatabilityStatus::Failed ||
-      candidate.repeatability_status == RepeatabilityStatus::Failed) {
-    model.prefix_input_status = (!baseline.mcap_read_ok || !candidate.mcap_read_ok)
-                                    ? PrefixInputStatus::UnreadableInput
-                                    : PrefixInputStatus::AllObservedMatch;
-    model.comparability_verdict = ComparabilityVerdict::SelfRepeatabilityFailed;
-    model.attribution_status = AttributionStatus::SuspendedNonDeterministic;
-    model.exit_code = attribution_exit_code(model.attribution_status);
-    model.repeatability_conflicts = context.repeatability_conflicts;
-    for (size_t i = 0; i < model.repeatability_conflicts.size(); ++i) {
-      if (model.repeatability_conflicts[i].finding_id.empty()) {
-        model.repeatability_conflicts[i].finding_id = format_id("REP-", i + 1);
-      }
-    }
-    model.recommended_next_experiment = build_recommendation(
-        model.attribution_status, model.unknown_intervals, {}, {});
-    return model;
-  }
-
-  // Gate B: Per-side independent invariant evaluation.
+  // Per-side independent invariant evaluation.
   InvariantEvaluationResult b_inv =
       invariant_evaluator.Evaluate(baseline, alignment.baseline_unknown_spans);
   InvariantEvaluationResult c_inv =
@@ -661,8 +486,8 @@ ReportModel VerdictEngine::Evaluate(const CaseManifest& manifest,
         model.observed_prefix_start,
         scan_end,
         baseline,
-        context.baseline_exec_path,
-        context.candidate_exec_path);
+        "baseline",
+        "candidate");
   }
 
   // Joint verdict synthesis (non-masking).
@@ -696,8 +521,8 @@ ReportModel VerdictEngine::Evaluate(const CaseManifest& manifest,
         diff.field_name = field;
         diff.baseline_value = b_val;
         diff.candidate_value = c_val;
-        diff.baseline_locator = context.baseline_exec_path + "#EndOfRun";
-        diff.candidate_locator = context.candidate_exec_path + "#EndOfRun";
+        diff.baseline_locator = "baseline#EndOfRun";
+        diff.candidate_locator = "candidate#EndOfRun";
         return diff;
       };
 

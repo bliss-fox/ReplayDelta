@@ -18,7 +18,12 @@ replaydelta_core        (BigDecimal, SHA-256, UTF-8 paths, ExternalProcess,
    └── replaydelta_tracedesk  (Lean exporter: Genesis/runs.json + ReplayDelta/report.{json,html})
 ```
 
-All commands (`diff`, `run`, `reduce`, `orderbook`, `genesis`, `export-tracedesk`) converge onto one report schema (`rd.report.v2`), one HTML renderer, and one 5-code exit model.
+All commands (`diff`, `run`, `reduce`, `orderbook`, `genesis`, `export-tracedesk`) converge onto one report schema (`rd.report.v2`), one HTML renderer, and one 5-code exit model. OrderBook (`-DREPLAYDELTA_ENABLE_ORDERBOOK=OFF`) and SQLite WAL recovery (`-DREPLAYDELTA_ENABLE_RECOVERY=OFF`) are optional CMake modules that can be omitted for a lean core binary.
+
+Third-party resolution (`cmake/Dependencies.cmake`):
+- Vendored headers/sources under `third_party/`: `nlohmann/json` (always), `mcap` + `liquibook` (only when `REPLAYDELTA_ENABLE_ORDERBOOK=ON`).
+- `sqlite3` 3.50.4 (only when `REPLAYDELTA_ENABLE_RECOVERY=ON`): local cache, `-DREPLAYDELTA_USE_SYSTEM_SQLITE=ON`, or CMake `FetchContent`.
+- `Catch2` v3.16.1 (`BUILD_TESTING=ON` only): local cache or SHA-256-verified CMake `file(DOWNLOAD)`.
 
 ---
 
@@ -28,11 +33,11 @@ Verdicts are determined strictly in the following order:
 
 1. **`ERROR` (exit `2`)**: Invalid flags/tolerances/JSON, file IO failure, missing required policy (e.g., `RoundingPolicyRequired`), or external command launch/non-zero/timeout failure.
 2. **`NOT_COMPARABLE` (exit `12`)**:
-   - Input stream mismatch (explicit `--input-fields` or auto-detected `input` object differs between baseline and candidate, or OrderBook `FileOrder` vs `LogTimeOrder` sequence differs);
-   - Truncation / incomplete stream (missing required `_end` marker, asymmetric `_end` marker, `_end.count` mismatch, mismatched record count, OrderBook missing `CommandEndMarker` / unindexed MCAP);
+   - Input stream mismatch (explicit `--input-fields` or auto-detected `input` object differs between baseline and candidate — input fields require exact equality unless an explicit input path tolerance is configured; or OrderBook `FileOrder` vs `LogTimeOrder` sequence differs);
+   - Truncation / incomplete stream (missing required `_end` marker, asymmetric `_end` marker, `_end:false`, records after `_end`, `_end.count` mismatch, invalid `_end` fields/status/unvalidated checksum, duplicate/missing/empty keys in `--key` mode, unclosed positional length mismatch or keyed tail truncation, OrderBook missing `CommandEndMarker` / unindexed MCAP);
    - Causal confounding (in `genesis`, any parameter outside `--vary` changed, solver `status != "completed"`, or `brep_valid == false`).
 3. **`RULE_VIOLATION` (exit `11`)**: One or both sides violated an independent rule or domain invariant — even when baseline and candidate produced identical outputs (anti-masking).
-4. **`DIFF` (exit `10`)**: Comparable, zero rule violations, and at least one field/event diverges beyond configured exact decimal tolerances.
+4. **`DIFF` (exit `10`)**: Comparable, zero rule violations, and at least one field/event diverges beyond configured exact decimal tolerances — or cleanly closed streams differ in emitted output records (`missing_candidate` / `missing_baseline`).
 5. **`MATCH` (exit `0`)**: Comparable, zero rule violations, and all fields/events match within tolerance.
 
 ---
@@ -83,7 +88,7 @@ Every rule supports an optional `"when": {"field": "...", "equals": ...}` filter
 ## 5. Unified Report Schema (`rd.report.v2`) & Single-File HTML
 
 - `report.json` follows `schema_version = "rd.report.v2"` containing `tool_version`, `git_commit`, `mode`, `case_id`, `verdict`, `exit_code`, `summary`, `baseline`/`candidate` stats & digests, `not_comparable_reasons`, `first_input_diff`, `first_output_diff`, optional `chunk_summary`, optional `reduction`, `records`, `violations`, and domain `metadata`.
-- `report.html` is a zero-dependency single file (inline CSS + Vanilla JS). Embedded JSON is escaped for `<`, `>`, `&`, `U+2028`, and `U+2029` inside `<script id="rd-data" type="application/json">`, and all dynamic DOM nodes use `textContent` to prevent `</script>` breakout or XSS injection.
+- **`report.html`**: Zero-dependency single file (inline CSS + Vanilla JS) rendering summary KPIs, Domain Metadata (Genesis parameter diffs, OrderBook engines/rules/exploration scope boundary, Recovery checks), chunk localization, rule violations, and a debounced searchable record timeline with lazy `<details>` raw JSON inspection. Embedded JSON is serialized with UTF-8 replacement and escaped for `<`, `>`, `&`, `U+2028`, and `U+2029` inside `<script id="rd-data" type="application/json">`, and all dynamic DOM nodes use `textContent` to prevent `</script>` breakout or XSS injection.
 
 ---
 
@@ -94,7 +99,7 @@ Every rule supports an optional `"when": {"field": "...", "equals": ...}` filter
 - Supports `liquibook_v2` and independent `reference_book` (`price_time_fifo_v1`, `pro_rata_by_resting_v1` with mandatory explicit rounding policy on indivisible remainders).
 - Reads/writes `rd_order_mcap_v1` MCAP archives (`FileOrder`, `LogTimeOrder`, `BizSeqOrder`).
 - Independently verifies FIFO priority, Pro-Rata allocation formula, limit price crossing, cancel completeness, and exact order conservation (`q_accepted == q_filled + reported_active + q_cancelled`).
-- SQLite `3.50.4` WAL (`synchronous=FULL`) recovery executes completely in-process: pre-commit rollback + coordinator fencing, post-commit lost-receipt recovery from snapshot + WAL suffix replay, idempotent request-key reuse across state advances, payload conflict rejection, and full comparison against an uninterrupted baseline.
+- SQLite `3.50.4` WAL (`synchronous=FULL`) recovery executes completely in-process: pre-commit transaction rollback + coordinator fencing, reopen + checkpoint restore + WAL suffix replay, idempotent request-key reuse across state advances, payload conflict rejection, and full comparison against an uninterrupted baseline (OS `SIGKILL` / hardware power-loss tearing remain outside scope).
 
 ### 6.2 Generalized Genesis Plugin
 
@@ -105,7 +110,7 @@ Every rule supports an optional `"when": {"field": "...", "equals": ...}` filter
 
 ### 6.3 Lean TraceDesk Export
 
-Exports any `rd.report.v2` report to:
-- `<out_dir>/Genesis/runs.json` (`schema: 1`, `closed: true`, `runs: [baseline, candidate]` with validated safe IDs, 64-hex lowercase SHA-256 `loaded` digests, and JS-safe integer bounds)
+Exports any `rd.report.v2` report with valid 64-hex lowercase SHA-256 digests to:
+- `<out_dir>/Genesis/runs.json` (`schema: 1`, `closed` derived strictly from both streams completing cleanly and comparable verdict, `runs: [baseline, candidate]` with validated safe IDs, real 64-hex lowercase SHA-256 `loaded` digests, per-side violation `step` attribution, and JS-safe integer bounds)
 - `<out_dir>/ReplayDelta/report.json`
 - `<out_dir>/ReplayDelta/report.html`

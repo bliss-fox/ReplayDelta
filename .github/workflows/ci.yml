@@ -139,6 +139,25 @@ jobs:
           set -e
           test "$rc" -eq 10
 
+      - name: Lean Core Build & Test (ORDERBOOK=OFF, RECOVERY=OFF)
+        if: matrix.sanitizers == 'OFF'
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          set -euo pipefail
+          cmake -B build-lean -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DREPLAYDELTA_ENABLE_ORDERBOOK=OFF \
+            -DREPLAYDELTA_ENABLE_RECOVERY=OFF
+          cmake --build build-lean --parallel
+          ctest --test-dir build-lean --output-on-failure
+          set +e
+          ./build-lean/replaydelta orderbook compare --case cases/four_orders_repeat_trunc/case_2a.json
+          rc=$?
+          set -e
+          test "$rc" -eq 2
+
   macos:
     name: macOS ARM64 (AppleClang Ninja Release)
     runs-on: macos-15

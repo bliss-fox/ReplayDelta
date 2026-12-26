@@ -10,17 +10,23 @@
 using namespace replaydelta::core;
 
 TEST_CASE("BigDecimal parses fixed, scientific, negative, and huge numbers", "[decimal_util]") {
-  CHECK(DecimalNormalize("0") == "0");
-  CHECK(DecimalNormalize("-0.0000") == "0");
-  CHECK(DecimalNormalize("+00123.4500") == "123.45");
-  CHECK(DecimalNormalize("1.4210854715202004e-14") == "0.000000000000014210854715202004");
-  CHECK(DecimalNormalize("-2.5E+3") == "-2500");
-  CHECK(DecimalNormalize("  42.0  ") == "42");
+  auto norm = [](std::string_view s) {
+    const auto p = BigDecimal::Parse(s);
+    REQUIRE(p.has_value());
+    return p->ToString();
+  };
+  CHECK(norm("0") == "0");
+  CHECK(norm("-0.0000") == "0");
+  CHECK(norm("+00123.4500") == "123.45");
+  CHECK(norm("1.4210854715202004e-14") == "0.000000000000014210854715202004");
+  CHECK(norm("-2.5E+3") == "-2500");
+  CHECK(norm("  42.0  ") == "42");
 
   // Exceeds int64_t range cleanly with zero overflow.
   const std::string huge = "99999999999999999999999999999999999999.1234567890123456789";
-  CHECK(DecimalNormalize(huge) == huge);
-  CHECK(DecimalAdd(huge, "0.8765432109876543211") == "100000000000000000000000000000000000000");
+  CHECK(norm(huge) == huge);
+  CHECK(BigDecimal::Add(*BigDecimal::Parse(huge), *BigDecimal::Parse("0.8765432109876543211")).ToString() ==
+        "100000000000000000000000000000000000000");
 
   // Invalid inputs rejected.
   CHECK_FALSE(BigDecimal::Parse("").has_value());
@@ -32,10 +38,13 @@ TEST_CASE("BigDecimal parses fixed, scientific, negative, and huge numbers", "[d
 }
 
 TEST_CASE("BigDecimal arithmetic and symmetric tolerance checks", "[decimal_util]") {
-  CHECK(DecimalCompare("0.1", "0.100") == 0);
-  CHECK(DecimalCompare("-1.5", "-1.4") == -1);
-  CHECK(DecimalSubtract("10.00", "9.99") == "0.01");
-  CHECK(DecimalAbsDiff("9.99", "10.00") == "0.01");
+  auto cmp = [](std::string_view x, std::string_view y) {
+    return BigDecimal::Compare(*BigDecimal::Parse(x), *BigDecimal::Parse(y));
+  };
+  CHECK(cmp("0.1", "0.100") == 0);
+  CHECK(cmp("-1.5", "-1.4") == -1);
+  CHECK(BigDecimal::Subtract(*BigDecimal::Parse("10.00"), *BigDecimal::Parse("9.99")).ToString() == "0.01");
+  CHECK(BigDecimal::AbsDiff(*BigDecimal::Parse("9.99"), *BigDecimal::Parse("10.00")).ToString() == "0.01");
 
   const auto a = *BigDecimal::Parse("100.00");
   const auto b = *BigDecimal::Parse("100.05");
@@ -63,12 +72,32 @@ TEST_CASE("BigDecimal arithmetic and symmetric tolerance checks", "[decimal_util
   CHECK_FALSE(BigDecimal::IsWithinTolerance(z, tiny, *BigDecimal::Parse("1e-10"), *BigDecimal::Parse("1e-12")));
 
   // Extreme scales & allocation-free Compare edge cases.
-  CHECK(DecimalCompare("1e-500", "2e-500") == -1);
-  CHECK(DecimalCompare("1e500", "9.999999999999999e499") == 1);
-  CHECK(DecimalCompare("-1e-500", "1e-500") == -1);
-  CHECK(DecimalCompare("-0.00010", "-0.0001") == 0);
-  CHECK(DecimalCompare("1.999999999999999999999999", "2") == -1);
-  CHECK(DecimalCompare("0.099", "0.1") == -1);
+  CHECK(cmp("1e-500", "2e-500") == -1);
+  CHECK(cmp("1e500", "9.999999999999999e499") == 1);
+  CHECK(cmp("-1e-500", "1e-500") == -1);
+  CHECK(cmp("-0.00010", "-0.0001") == 0);
+  CHECK(cmp("1.999999999999999999999999", "2") == -1);
+  CHECK(cmp("0.099", "0.1") == -1);
+
+  // Exponent limit aligned with kMaxDecimalScale (1024): 1e-513 == 0.<512 zeros>1.
+  const std::string fixed_513 = "0." + std::string(512, '0') + "1";
+  REQUIRE(BigDecimal::Parse("1e-513").has_value());
+  REQUIRE(BigDecimal::Parse(fixed_513).has_value());
+  CHECK(cmp("1e-513", fixed_513) == 0);
+  CHECK(BigDecimal::Parse("1e-513")->ToString() == fixed_513);
+
+  const std::string fixed_1024 = "0." + std::string(1023, '0') + "1";
+  REQUIRE(BigDecimal::Parse("1e-1024").has_value());
+  REQUIRE(BigDecimal::Parse(fixed_1024).has_value());
+  CHECK(cmp("1e-1024", fixed_1024) == 0);
+  CHECK_FALSE(BigDecimal::Parse("1e-1025").has_value());
+
+  // Negative tolerances must always be rejected (even when a == b).
+  const auto neg_tol = *BigDecimal::Parse("-0.01");
+  CHECK_FALSE(BigDecimal::IsWithinTolerance(a, a, neg_tol, std::nullopt));
+  CHECK_FALSE(BigDecimal::IsWithinTolerance(a, a, std::nullopt, neg_tol));
+  CHECK_FALSE(BigDecimal::IsWithinTolerance(a, a, neg_tol, rel_tol));
+  CHECK_FALSE(BigDecimal::IsWithinTolerance(a, a, abs_tol, neg_tol));
 }
 
 TEST_CASE("SHA-256 NIST vectors and UTF-8 path round-trip", "[decimal_util]") {

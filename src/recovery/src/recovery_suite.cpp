@@ -2,6 +2,8 @@
 
 #include "replaydelta/adapters/orderbook/orderbook_invariants.hpp"
 #include "replaydelta/adapters/orderbook/orderbook_runner.hpp"
+#include "replaydelta/adapters/orderbook/reference_adapter.hpp"
+#include "replaydelta/adapters/orderbook/runner_orchestrator.hpp"
 #include "replaydelta/adapters/orderbook/verdict_engine.hpp"
 #include "replaydelta/core/util/sha256.hpp"
 #include "replaydelta/core/util/utf8_path.hpp"
@@ -13,14 +15,6 @@
 #include <iomanip>
 #include <sstream>
 #include <system_error>
-
-#ifndef REPLAYDELTA_GIT_COMMIT
-#define REPLAYDELTA_GIT_COMMIT "unknown"
-#endif
-
-#ifndef REPLAYDELTA_BUILD_CONFIG
-#define REPLAYDELTA_BUILD_CONFIG "unknown"
-#endif
 
 namespace replaydelta::recovery {
 
@@ -118,58 +112,6 @@ bool seed_100_buys_and_checkpoint(const std::filesystem::path& db_path, std::str
     return false;
   }
   return true;
-}
-
-BuildMetadata make_recovery_build_meta(const SideConfig& cfg) {
-  BuildMetadata meta;
-  meta.engine_id = cfg.engine_id;
-  meta.rule_version = cfg.rule_version;
-  meta.git_commit = REPLAYDELTA_GIT_COMMIT;
-  meta.compiler_ver = replaydelta::core::DetectCompilerVersion();
-  meta.cpp_std = "C++20";
-  meta.build_config = REPLAYDELTA_BUILD_CONFIG;
-  return meta;
-}
-
-ExecutionRecord run_uninterrupted_baseline(const CaseManifest& manifest,
-                                           const SideConfig& cfg,
-                                           const std::vector<OrderCommand>& cmds) {
-  ExecutionRecord rec;
-  rec.schema_version = std::string(kExecSchemaVersion);
-  rec.case_id = manifest.case_id;
-  rec.input_sha256 = manifest.input_sha256;
-  rec.build_info = make_recovery_build_meta(cfg);
-  rec.effective_config = cfg;
-  rec.mcap_read_ok = true;
-
-  ReferenceBookAdapter adapter(cfg.fault_profile, cfg.rule_version, cfg.pro_rata_rounding_policy);
-  uint64_t last_pos = 0;
-  for (size_t i = 0; i < cmds.size(); ++i) {
-    OrderCommand cmd = cmds[i];
-    cmd.input_pos = static_cast<uint64_t>(i + 1);
-    last_pos = cmd.input_pos;
-    rec.actual_consumed_sequence.push_back(cmd);
-
-    OrderBookStepResult step = adapter.ApplyCommand(cmd, RunSide::Baseline);
-    for (const auto& ev : step.events) {
-      rec.events.push_back(ev);
-    }
-    CommandEndMarker marker;
-    marker.input_pos = cmd.input_pos;
-    marker.biz_seq = cmd.biz_seq;
-    marker.end_status = step.end_status;
-    marker.emitted_event_count = static_cast<uint32_t>(step.events.size());
-    marker.source_read_status = "ok";
-    rec.end_markers.push_back(std::move(marker));
-  }
-
-  StateSample final_sample = adapter.CaptureStateSample(
-      SamplePoint::EndOfRun, last_pos, VisibilityScope::FullQueueOrder);
-  rec.order_reported_active_qty = final_sample.reported_active_qty_by_order;
-  rec.order_raw_open_qty = final_sample.raw_open_qty_by_order;
-  rec.state_samples.push_back(std::move(final_sample));
-  rec.has_clean_eof_summary = true;
-  return rec;
 }
 
 } // namespace
@@ -297,10 +239,19 @@ bool RunOrderBookRecoverySuite(const std::filesystem::path& out_dir,
   full_seq.push_back(make_post_buy_101());
   full_seq.push_back(make_post_sell_3());
 
-  const ExecutionRecord uninterrupted_rec = run_uninterrupted_baseline(manifest, cfg, full_seq);
+  ReferenceBookAdapter baseline_adapter(cfg.fault_profile, cfg.rule_version, cfg.pro_rata_rounding_policy);
+  RunnerOrchestrator runner;
+  const BuildMetadata build_meta = MakeOrderBookBuildMetadata(cfg);
+  const RunnerResult uninterrupted_res = runner.RunCommands(
+      manifest, RunSide::Baseline, cfg, build_meta, full_seq, baseline_adapter, false);
+  if (uninterrupted_res.preflight_failed) {
+    error = "Uninterrupted baseline execution failed: " + uninterrupted_res.error_message;
+    return false;
+  }
+  const ExecutionRecord& uninterrupted_rec = uninterrupted_res.record;
   ExecutionRecord recovered_rec;
   if (!coord_after.ExportCommittedExecutionRecord(
-          manifest.case_id, *mcap_sha, make_recovery_build_meta(cfg),
+          manifest.case_id, *mcap_sha, build_meta,
           cfg, RunSide::Candidate, recovered_rec, error)) {
     return false;
   }

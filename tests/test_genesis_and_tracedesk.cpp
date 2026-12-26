@@ -281,14 +281,17 @@ TEST_CASE("GenesisPlugin handles empty snapshots, multi-underscore axis aliases,
   }
 
   // 3. Explicit empty snapshots: [] yields 0 candidate records (NOT a synthetic 1-record summary)
+  //    Because both revisions completed cleanly with identical parameters, dropped frames are a behavioral DIFF.
   {
     GenesisCompareOptions opts;
     opts.baseline_world_json = world_path;
     opts.baseline_revision = 1;
     opts.candidate_revision = 4;
     REQUIRE(GenesisPlugin::CompareWorldRevisions(opts, rep, err));
-    CHECK(rep.verdict == Verdict::NotComparable);
+    CHECK(rep.verdict == Verdict::Diff);
     CHECK(rep.candidate_record_count == 0);
+    REQUIRE(rep.records.size() == 1);
+    CHECK(rep.records[0].status == "missing_candidate");
   }
 
   // 4. Malformed non-string status returns false cleanly (no uncaught exception)
@@ -298,6 +301,256 @@ TEST_CASE("GenesisPlugin handles empty snapshots, multi-underscore axis aliases,
     opts.baseline_revision = 1;
     opts.candidate_revision = 5;
     CHECK_FALSE(GenesisPlugin::CompareWorldRevisions(opts, rep, err));
+  }
+
+  std::error_code ec;
+  std::filesystem::remove_all(tmp, ec);
+}
+
+TEST_CASE("Stage 2A P1: Genesis strict parsing, numeric --vary guard, metadata narrowing, string solver error, and TraceDesk truthfulness", "[genesis_tracedesk]") {
+  const auto tmp = make_temp_dir("p1_gen_td");
+  std::string err;
+
+  // 1. Genesis rejects non-object snapshot elements and non-array snapshots/trajectory.
+  {
+    const auto bad_elem_path = tmp / "bad_elem.json";
+    write_json(bad_elem_path, nlohmann::json{
+        {"records", nlohmann::json::array({
+            {{"revision", 1}, {"status", "completed"},
+             {"snapshots", nlohmann::json::array({{{"time_us", 0}, {"v", 1.0}}})}},
+            {{"revision", 2}, {"status", "completed"},
+             {"snapshots", nlohmann::json::array({"CORRUPT", nullptr, 123})}},
+            {{"revision", 3}, {"status", "completed"},
+             {"snapshots", "not_an_array"}},
+            {{"revision", 4}, {"status", "completed"},
+             {"trajectory", 42}}})}});
+
+    DiffReport rep;
+    GenesisCompareOptions opts;
+    opts.baseline_world_json = bad_elem_path;
+    opts.baseline_revision = 1;
+
+    opts.candidate_revision = 2;
+    CHECK_FALSE(GenesisPlugin::CompareWorldRevisions(opts, rep, err));
+    CHECK(err.find("must be a JSON object") != std::string::npos);
+
+    opts.candidate_revision = 3;
+    CHECK_FALSE(GenesisPlugin::CompareWorldRevisions(opts, rep, err));
+    CHECK(err.find("snapshots") != std::string::npos);
+
+    opts.candidate_revision = 4;
+    CHECK_FALSE(GenesisPlugin::CompareWorldRevisions(opts, rep, err));
+    CHECK(err.find("trajectory") != std::string::npos);
+  }
+
+  // 2. --vary 0 must NOT bypass confounding across array parameters; simulation.source and design.timestamp NOT suppressed;
+  //    string-encoded solver error bound is enforced.
+  {
+    const auto p1_world = tmp / "p1_world.json";
+    write_json(p1_world, nlohmann::json{
+        {"records", nlohmann::json::array({
+            {{"revision", 1}, {"status", "completed"},
+             {"design", {{"hinge_pivot_mm", {10, 20, 0}}, {"other_vec", {1, 2, 3}}, {"timestamp", "2026-01-01"}}},
+             {"simulation", {{"source", "model_A"}}},
+             {"snapshots", nlohmann::json::array({{{"time_us", 0}, {"v", 1.0}}})}},
+            {{"revision", 2}, {"status", "completed"},
+             {"design", {{"hinge_pivot_mm", {15, 20, 0}}, {"other_vec", {9, 2, 3}}, {"timestamp", "2026-01-01"}}},
+             {"simulation", {{"source", "model_A"}}},
+             {"snapshots", nlohmann::json::array({{{"time_us", 0}, {"v", 2.0}}})}},
+            {{"revision", 3}, {"status", "completed"},
+             {"design", {{"hinge_pivot_mm", {10, 20, 0}}, {"other_vec", {1, 2, 3}}, {"timestamp", "2026-01-02"}}},
+             {"simulation", {{"source", "model_B"}}},
+             {"snapshots", nlohmann::json::array({{{"time_us", 0}, {"v", 1.0}}})}},
+            {{"revision", 4}, {"status", "completed"},
+             {"design", {{"hinge_pivot_mm", {10, 20, 0}}, {"other_vec", {1, 2, 3}}, {"timestamp", "2026-01-01"}}},
+             {"simulation", {{"source", "model_A"}}},
+             {"absolute_error_rad_s2", "0.05"},
+             {"tolerance_rad_s2", "0.01"},
+             {"snapshots", nlohmann::json::array({{{"time_us", 0}, {"v", 1.0}}})}}})}});
+
+    DiffReport rep;
+    GenesisCompareOptions opts;
+    opts.baseline_world_json = p1_world;
+    opts.baseline_revision = 1;
+
+    // --vary 0 must NOT match hinge_pivot_mm.0 or other_vec.0
+    opts.candidate_revision = 2;
+    opts.vary_params = {"0"};
+    REQUIRE(GenesisPlugin::CompareWorldRevisions(opts, rep, err));
+    CHECK(rep.verdict == Verdict::NotComparable);
+    CHECK(rep.metadata["genesis"]["confounded_params"].size() == 2);
+
+    // simulation.source and design.timestamp are NOT suppressed as metadata
+    opts.candidate_revision = 3;
+    opts.vary_params.clear();
+    REQUIRE(GenesisPlugin::CompareWorldRevisions(opts, rep, err));
+    CHECK(rep.verdict == Verdict::NotComparable);
+    CHECK(rep.metadata["genesis"]["confounded_params"].size() == 2);
+
+    // String-encoded absolute_error_rad_s2 > tolerance_rad_s2 triggers RULE_VIOLATION (11)
+    opts.candidate_revision = 4;
+    opts.vary_params.clear();
+    REQUIRE(GenesisPlugin::CompareWorldRevisions(opts, rep, err));
+    CHECK(rep.verdict == Verdict::RuleViolation);
+    CHECK(rep.exit_code == 11);
+    REQUIRE(rep.violations.size() == 1);
+    CHECK(rep.violations[0].rule_id == "genesis_solver_error_bound");
+  }
+
+  // 3. TraceDeskExporter: truncated/NOT_COMPARABLE reports must emit complete=false and closed=false;
+  //    baseline violations go on runs[0]["step"] (never runs[1]["step"]); missing digests fail closed!
+  {
+    const std::string valid_sha(64, 'a');
+
+    // 3a. Truncated/NOT_COMPARABLE report -> complete=false, closed=false
+    DiffReport nc_rep;
+    nc_rep.mode = "diff";
+    nc_rep.case_id = "trunc_case";
+    nc_rep.verdict = Verdict::NotComparable;
+    nc_rep.exit_code = 12;
+    nc_rep.baseline_label = "b.jsonl";
+    nc_rep.candidate_label = "c.jsonl";
+    nc_rep.baseline_sha256 = valid_sha;
+    nc_rep.candidate_sha256 = valid_sha;
+    nc_rep.baseline_has_end_marker = true;
+    nc_rep.candidate_has_end_marker = true;
+    nc_rep.baseline_stream_complete = false;
+    nc_rep.candidate_stream_complete = true;
+    nc_rep.not_comparable_reasons = {"baseline end_marker count mismatch"};
+
+    TraceDeskExportResult td_nc;
+    REQUIRE(TraceDeskExporter::Export(nc_rep, tmp / "td_nc", td_nc, err));
+    std::ifstream in_nc(td_nc.runs_json_path, std::ios::binary);
+    const nlohmann::json nc_doc = nlohmann::json::parse(in_nc);
+    CHECK(nc_doc["closed"] == false);
+    CHECK(nc_doc["runs"][0]["complete"] == false);
+    CHECK(nc_doc["runs"][1]["complete"] == false);
+
+    // 3b. Baseline-only violation attributed strictly to base_run["step"], NOT cand_run["step"]!
+    DiffReport bv_rep;
+    bv_rep.mode = "diff";
+    bv_rep.case_id = "base_viol";
+    bv_rep.verdict = Verdict::RuleViolation;
+    bv_rep.exit_code = 11;
+    bv_rep.baseline_label = "b.jsonl";
+    bv_rep.candidate_label = "c.jsonl";
+    bv_rep.baseline_sha256 = valid_sha;
+    bv_rep.candidate_sha256 = valid_sha;
+    bv_rep.baseline_has_end_marker = true;
+    bv_rep.candidate_has_end_marker = true;
+    bv_rep.baseline_stream_complete = true;
+    bv_rep.candidate_stream_complete = true;
+    bv_rep.violations.push_back(RuleViolation{
+        "baseline", "nn_rule", "non_negative", 3, 3, "#3", "x", "negative", "-1", ">= 0"});
+
+    TraceDeskExportResult td_bv;
+    REQUIRE(TraceDeskExporter::Export(bv_rep, tmp / "td_bv", td_bv, err));
+    std::ifstream in_bv(td_bv.runs_json_path, std::ios::binary);
+    const nlohmann::json bv_doc = nlohmann::json::parse(in_bv);
+    CHECK(bv_doc["closed"] == true);
+    CHECK(bv_doc["runs"][0]["step"] == 3);
+    CHECK(bv_doc["runs"][1]["step"].is_null());
+
+    // 3c. Missing/invalid SHA-256 fails closed (never silently fabricates hash).
+    DiffReport no_sha_rep = bv_rep;
+    no_sha_rep.baseline_sha256.clear();
+    TraceDeskExportResult td_fail;
+    CHECK_FALSE(TraceDeskExporter::Export(no_sha_rep, tmp / "td_fail", td_fail, err));
+    CHECK(err.find("baseline_sha256") != std::string::npos);
+  }
+
+  std::error_code ec;
+  std::filesystem::remove_all(tmp, ec);
+}
+
+TEST_CASE("Stage 2B coverage: Genesis --candidate-world, brep_valid=false, numeric solver error, single-shot world, and TraceDesk candidate violation", "[genesis_tracedesk]") {
+  const auto tmp = make_temp_dir("stage2b_gen");
+  std::string err;
+
+  // 1. Separate --candidate-world JSON files (single-shot worlds without snapshots/trajectory)
+  {
+    const auto base_w = tmp / "base_single.json";
+    const auto cand_w_match = tmp / "cand_single_match.json";
+    const auto cand_w_diff = tmp / "cand_single_diff.json";
+    write_json(base_w, nlohmann::json{
+        {"records", nlohmann::json::array({
+            {{"revision", 1}, {"status", "completed"},
+             {"design", {{"mass_kg", 2.5}}},
+             {"outputs", {{"peak_stress_mpa", 12.0}}}}})}});
+    write_json(cand_w_match, nlohmann::json{
+        {"records", nlohmann::json::array({
+            {{"revision", 1}, {"status", "completed"},
+             {"design", {{"mass_kg", 2.5}}},
+             {"outputs", {{"peak_stress_mpa", 12.0}}}}})}});
+    write_json(cand_w_diff, nlohmann::json{
+        {"records", nlohmann::json::array({
+            {{"revision", 1}, {"status", "completed"},
+             {"design", {{"mass_kg", 2.5}}},
+             {"outputs", {{"peak_stress_mpa", 15.5}}}}})}});
+
+    GenesisCompareOptions opts;
+    opts.baseline_world_json = base_w;
+    opts.candidate_world_json = cand_w_match;
+    opts.baseline_revision = 1;
+    opts.candidate_revision = 1;
+
+    DiffReport rep;
+    REQUIRE(GenesisPlugin::CompareWorldRevisions(opts, rep, err));
+    CHECK(rep.verdict == Verdict::Match);
+    CHECK(rep.aligned_record_count == 1);
+
+    opts.candidate_world_json = cand_w_diff;
+    REQUIRE(GenesisPlugin::CompareWorldRevisions(opts, rep, err));
+    CHECK(rep.verdict == Verdict::Diff);
+    REQUIRE(rep.first_output_diff.has_value());
+    CHECK(rep.first_output_diff->field_path == "outputs.peak_stress_mpa");
+  }
+
+  // 2. geometry.brep_valid == false -> NOT_COMPARABLE (12); numeric absolute_error_rad_s2 > tolerance_rad_s2 -> RULE_VIOLATION (11)
+  {
+    const auto geom_w = tmp / "geom_err.json";
+    write_json(geom_w, nlohmann::json{
+        {"records", nlohmann::json::array({
+            {{"revision", 1}, {"status", "completed"},
+             {"geometry", {{"brep_valid", true}}},
+             {"snapshots", nlohmann::json::array({{{"time_us", 0}, {"v", 1.0}}})}},
+            {{"revision", 2}, {"status", "completed"},
+             {"geometry", {{"brep_valid", false}}},
+             {"snapshots", nlohmann::json::array({{{"time_us", 0}, {"v", 1.0}}})}},
+            {{"revision", 3}, {"status", "completed"},
+             {"geometry", {{"brep_valid", true}}},
+             {"absolute_error_rad_s2", 0.08},
+             {"tolerance_rad_s2", 0.01},
+             {"snapshots", nlohmann::json::array({{{"time_us", 0}, {"v", 1.0}}})}}})}});
+
+    DiffReport rep;
+    GenesisCompareOptions opts;
+    opts.baseline_world_json = geom_w;
+    opts.baseline_revision = 1;
+    opts.candidate_revision = 2;
+    REQUIRE(GenesisPlugin::CompareWorldRevisions(opts, rep, err));
+    CHECK(rep.verdict == Verdict::NotComparable);
+    CHECK(rep.exit_code == 12);
+
+    opts.candidate_revision = 3;
+    REQUIRE(GenesisPlugin::CompareWorldRevisions(opts, rep, err));
+    CHECK(rep.verdict == Verdict::RuleViolation);
+    CHECK(rep.exit_code == 11);
+    REQUIRE(rep.violations.size() == 1);
+    CHECK(rep.violations[0].side == "candidate");
+    CHECK(rep.violations[0].rule_id == "genesis_solver_error_bound");
+
+    // Export RULE_VIOLATION report with candidate-only revision-level violation to TraceDesk:
+    // base_run["step"] is null, cand_run["step"] == 0, closed == true.
+    TraceDeskExportResult td_res;
+    REQUIRE(TraceDeskExporter::Export(rep, tmp / "td_cand_viol", td_res, err));
+    std::ifstream ifs(td_res.runs_json_path, std::ios::binary);
+    const nlohmann::json td_doc = nlohmann::json::parse(ifs);
+    CHECK(td_doc["closed"] == true);
+    CHECK(td_doc["runs"][0]["complete"] == true);
+    CHECK(td_doc["runs"][1]["complete"] == true);
+    CHECK(td_doc["runs"][0]["step"].is_null());
+    CHECK(td_doc["runs"][1]["step"] == 0);
   }
 
   std::error_code ec;

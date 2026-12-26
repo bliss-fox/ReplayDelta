@@ -1,9 +1,21 @@
 #include "cmd_orderbook.hpp"
 
 #include "cli_platform.hpp"
-#include "replaydelta/adapters/orderbook/orderbook_runner.hpp"
 #include "replaydelta/core/util/utf8_path.hpp"
+
+#ifndef REPLAYDELTA_HAS_ORDERBOOK
+#define REPLAYDELTA_HAS_ORDERBOOK 1
+#endif
+#ifndef REPLAYDELTA_HAS_RECOVERY
+#define REPLAYDELTA_HAS_RECOVERY 1
+#endif
+
+#if REPLAYDELTA_HAS_ORDERBOOK
+#include "replaydelta/adapters/orderbook/orderbook_runner.hpp"
+#endif
+#if REPLAYDELTA_HAS_RECOVERY
 #include "replaydelta/recovery/recovery_suite.hpp"
+#endif
 
 #include <iostream>
 
@@ -51,8 +63,10 @@ int HandleOrderBookCommand(const std::vector<std::string>& args) {
       out_opts.out_dir = *v;
     } else if (args[i] == "--html") {
       out_opts.emit_html = true;
+      out_opts.html_requested = true;
     } else if (args[i] == "--no-html") {
       out_opts.emit_html = false;
+      out_opts.html_requested = false;
     } else if (args[i] == "--html-out") {
       const auto* v = need_val("--html-out");
       if (!v) return 2;
@@ -71,6 +85,20 @@ int HandleOrderBookCommand(const std::vector<std::string>& args) {
   }
 
   std::string err;
+  if (!ValidateCommonOutputOptions(out_opts, err)) {
+    std::cerr << "Error: " << err << "\n";
+    return 2;
+  }
+#if !REPLAYDELTA_HAS_ORDERBOOK
+  (void)case_path;
+  if (sub != "compare" && sub != "recover") {
+    std::cerr << "Error: Unknown orderbook subcommand: " << sub << "\n";
+    print_orderbook_usage();
+    return 2;
+  }
+  std::cerr << "Error: OrderBook support disabled in this build; rebuild with -DREPLAYDELTA_ENABLE_ORDERBOOK=ON\n";
+  return 2;
+#else
   replaydelta::core::DiffReport report;
 
   if (sub == "compare") {
@@ -84,6 +112,10 @@ int HandleOrderBookCommand(const std::vector<std::string>& args) {
       return 2;
     }
   } else if (sub == "recover") {
+#if !REPLAYDELTA_HAS_RECOVERY
+    std::cerr << "Error: Recovery support disabled in this build; rebuild with -DREPLAYDELTA_ENABLE_RECOVERY=ON\n";
+    return 2;
+#else
     if (!out_opts.out_dir.has_value()) {
       std::cerr << "Error: orderbook recover requires --out-dir <dir>\n";
       return 2;
@@ -94,6 +126,7 @@ int HandleOrderBookCommand(const std::vector<std::string>& args) {
       std::cerr << "Error: " << err << "\n";
       return 2;
     }
+#endif
   } else {
     std::cerr << "Error: Unknown orderbook subcommand: " << sub << "\n";
     print_orderbook_usage();
@@ -105,6 +138,7 @@ int HandleOrderBookCommand(const std::vector<std::string>& args) {
     return 2;
   }
   return report.exit_code;
+#endif
 }
 
 } // namespace replaydelta::cli

@@ -7,10 +7,8 @@
 #include "replaydelta/core/trace/trace_record.hpp"
 #include "replaydelta/core/util/utf8_path.hpp"
 
-#include <chrono>
 #include <filesystem>
 #include <iostream>
-#include <system_error>
 
 namespace replaydelta::cli {
 
@@ -29,63 +27,6 @@ void print_run_usage() {
             << "  (plus all diff options: --key, --tol, --rel-tol, --field-tol, --ignore,\n"
             << "   --input-fields, --rules, --chunk-size, --require-end-marker, --out-dir,\n"
             << "   --html, --no-html, --html-out, --export-tracedesk, --json)\n";
-}
-
-bool execute_side(const std::string& side_name,
-                  const std::string& cmd_template,
-                  const std::optional<std::string>& input_path,
-                  const std::filesystem::path& output_file_path,
-                  const std::optional<std::filesystem::path>& cwd,
-                  uint64_t timeout_ms,
-                  replaydelta::core::ExternalProcessResult& out_proc,
-                  replaydelta::core::TraceStream& out_stream,
-                  std::string& error) {
-  const bool uses_output_file = (cmd_template.find("{output}") != std::string::npos);
-
-  replaydelta::core::ExternalProcessSpec spec;
-  spec.command_template = cmd_template;
-  spec.working_dir = cwd;
-  spec.timeout_ms = timeout_ms;
-  if (input_path.has_value()) {
-    spec.placeholders["input"] = *input_path;
-  }
-  if (uses_output_file) {
-    spec.placeholders["output"] = replaydelta::core::PathToUtf8(output_file_path);
-    std::error_code ec;
-    if (output_file_path.has_parent_path()) {
-      std::filesystem::create_directories(output_file_path.parent_path(), ec);
-    }
-    std::filesystem::remove(output_file_path, ec);
-  }
-
-  out_proc = replaydelta::core::RunExternalCommand(spec);
-  if (!out_proc.launched) {
-    error = side_name + " command failed to launch (" + out_proc.resolved_command + "): " + out_proc.error_message;
-    return false;
-  }
-  if (out_proc.timed_out) {
-    error = side_name + " command timed out (" + out_proc.resolved_command + "): " + out_proc.error_message;
-    return false;
-  }
-  if (out_proc.exit_code != 0) {
-    error = side_name + " command exited with code " + std::to_string(out_proc.exit_code) +
-            " (" + out_proc.resolved_command + ")" +
-            (out_proc.stderr_text.empty() ? "" : (": " + out_proc.stderr_text));
-    return false;
-  }
-
-  if (uses_output_file) {
-    if (!replaydelta::core::LoadTraceFromFile(output_file_path, out_stream, error)) {
-      error = side_name + " output trace load failed: " + error;
-      return false;
-    }
-  } else {
-    if (!replaydelta::core::LoadTraceFromString(out_proc.stdout_text, side_name + ":stdout", out_stream, error)) {
-      error = side_name + " stdout trace parse failed: " + error;
-      return false;
-    }
-  }
-  return true;
 }
 
 } // namespace
@@ -172,6 +113,11 @@ int HandleRunCommand(const std::vector<std::string>& args) {
   }
 
   std::string err;
+  if (!ValidateCommonOutputOptions(out_opts, err)) {
+    std::cerr << "Error: " << err << "\n";
+    return 2;
+  }
+
   std::vector<replaydelta::core::RuleSpec> rules;
   if (rules_path.has_value()) {
     if (!replaydelta::core::LoadRulesFromFile(replaydelta::core::PathFromUtf8(*rules_path), rules, err)) {
@@ -180,14 +126,16 @@ int HandleRunCommand(const std::vector<std::string>& args) {
     }
   }
 
-  // Scratch directory for {output} files when --out-dir is not set.
-  std::filesystem::path scratch_dir;
-  bool remove_scratch = false;
-  if (out_opts.out_dir.has_value()) {
-    scratch_dir = replaydelta::core::PathFromUtf8(*out_opts.out_dir);
-  } else {
-    scratch_dir = MakeUniqueScratchDir("replaydelta_run");
-    remove_scratch = true;
+  // Scratch directory for {output} files when --out-dir is not set (RAII-cleaned on any exit).
+  const bool use_temp_scratch = !out_opts.out_dir.has_value();
+  ScratchDirGuard scratch_guard(
+      use_temp_scratch ? MakeUniqueScratchDir("replaydelta_run")
+                       : replaydelta::core::PathFromUtf8(*out_opts.out_dir),
+      use_temp_scratch);
+
+  std::optional<std::filesystem::path> input_fs_path;
+  if (input_path.has_value()) {
+    input_fs_path = replaydelta::core::PathFromUtf8(*input_path);
   }
 
   replaydelta::core::ExternalProcessResult base_proc;
@@ -195,26 +143,16 @@ int HandleRunCommand(const std::vector<std::string>& args) {
   replaydelta::core::TraceStream base_stream;
   replaydelta::core::TraceStream cand_stream;
 
-  const bool base_ok = execute_side("baseline", *baseline_cmd, input_path,
-                                    scratch_dir / "baseline_output.jsonl", cwd, timeout_ms,
-                                    base_proc, base_stream, err);
-  if (!base_ok) {
-    if (remove_scratch) {
-      std::error_code ec;
-      std::filesystem::remove_all(scratch_dir, ec);
-    }
+  if (!ExecuteSideCommand("baseline", *baseline_cmd, input_fs_path,
+                          scratch_guard.path() / "baseline_output.jsonl", cwd, timeout_ms,
+                          base_proc, base_stream, err)) {
     std::cerr << "Error: " << err << "\n";
     return 2;
   }
 
-  const bool cand_ok = execute_side("candidate", *candidate_cmd, input_path,
-                                    scratch_dir / "candidate_output.jsonl", cwd, timeout_ms,
-                                    cand_proc, cand_stream, err);
-  if (remove_scratch) {
-    std::error_code ec;
-    std::filesystem::remove_all(scratch_dir, ec);
-  }
-  if (!cand_ok) {
+  if (!ExecuteSideCommand("candidate", *candidate_cmd, input_fs_path,
+                          scratch_guard.path() / "candidate_output.jsonl", cwd, timeout_ms,
+                          cand_proc, cand_stream, err)) {
     std::cerr << "Error: " << err << "\n";
     return 2;
   }

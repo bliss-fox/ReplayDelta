@@ -29,17 +29,6 @@ namespace replaydelta::adapters::orderbook {
 
 namespace {
 
-BuildMetadata make_build_metadata(const SideConfig& cfg) {
-  BuildMetadata meta;
-  meta.engine_id = cfg.engine_id;
-  meta.rule_version = cfg.rule_version;
-  meta.git_commit = REPLAYDELTA_GIT_COMMIT;
-  meta.compiler_ver = replaydelta::core::DetectCompilerVersion();
-  meta.cpp_std = "C++20";
-  meta.build_config = REPLAYDELTA_BUILD_CONFIG;
-  return meta;
-}
-
 replaydelta::core::Verdict map_attribution_to_verdict(AttributionStatus s) noexcept {
   switch (s) {
     case AttributionStatus::ComparableMatch:
@@ -52,86 +41,44 @@ replaydelta::core::Verdict map_attribution_to_verdict(AttributionStatus s) noexc
     case AttributionStatus::SuspendedInputMismatch:
     case AttributionStatus::InsufficientEvidence:
     case AttributionStatus::InputMismatchAndInsufficientEvidence:
-    case AttributionStatus::SuspendedNonDeterministic:
       return replaydelta::core::Verdict::NotComparable;
   }
   return replaydelta::core::Verdict::Error;
 }
 
-std::string slot_status_to_report_status(SlotStatus st, bool has_viol) {
-  if (st == SlotStatus::InputMismatch) return "input_mismatch";
-  if (st == SlotStatus::IncompleteOrUnknown) return "missing_candidate";
+std::string slot_status_to_report_status(const AlignedSlot& slot, bool has_viol) {
+  if (slot.slot_status == SlotStatus::InputMismatch) return "input_mismatch";
+  if (slot.slot_status == SlotStatus::IncompleteOrUnknown) {
+    const bool base_missing =
+        !slot.baseline_cmd.has_value() || !slot.baseline_end_marker.has_value() ||
+        slot.baseline_end_marker->end_status == CommandEndStatus::MissingEndMarker ||
+        slot.baseline_end_marker->end_status == CommandEndStatus::Aborted;
+    const bool cand_missing =
+        !slot.candidate_cmd.has_value() || !slot.candidate_end_marker.has_value() ||
+        slot.candidate_end_marker->end_status == CommandEndStatus::MissingEndMarker ||
+        slot.candidate_end_marker->end_status == CommandEndStatus::Aborted;
+    if (base_missing && !cand_missing) {
+      return "missing_baseline";
+    }
+    return "missing_candidate";
+  }
   if (has_viol) return "violation";
-  if (st == SlotStatus::OutputDiverged) return "diff";
+  if (slot.slot_status == SlotStatus::OutputDiverged) return "diff";
   return "match";
 }
 
-ExecutionRecord run_in_memory_commands(const CaseManifest& manifest,
-                                       const SideConfig& cfg,
-                                       RunSide side,
-                                       const std::vector<OrderCommand>& cmds,
-                                       std::string& error) {
-  ExecutionRecord rec;
-  auto adapter = CreateOrderBookAdapter(cfg, error);
-  if (!adapter) {
-    return rec;
-  }
-  rec.schema_version = std::string(kExecSchemaVersion);
-  rec.case_id = manifest.case_id;
-  rec.input_sha256 = manifest.input_sha256;
-  rec.build_info = make_build_metadata(cfg);
-  rec.effective_config = cfg;
-  rec.mcap_read_ok = true;
-
-  std::vector<OrderCommand> ordered = cmds;
-  if (cfg.read_order == ReadOrder::LogTimeOrder) {
-    std::stable_sort(ordered.begin(), ordered.end(),
-                     [](const OrderCommand& a, const OrderCommand& b) {
-                       return a.raw_log_ns < b.raw_log_ns;
-                     });
-  } else if (cfg.read_order == ReadOrder::BizSeqOrder) {
-    std::stable_sort(ordered.begin(), ordered.end(),
-                     [](const OrderCommand& a, const OrderCommand& b) {
-                       return a.biz_seq < b.biz_seq;
-                     });
-  }
-
-  uint64_t last_pos = 0;
-  for (size_t i = 0; i < ordered.size(); ++i) {
-    OrderCommand cmd = ordered[i];
-    cmd.input_pos = static_cast<uint64_t>(i + 1);
-    last_pos = cmd.input_pos;
-    rec.actual_consumed_sequence.push_back(cmd);
-
-    OrderBookStepResult step = adapter->ApplyCommand(cmd, side);
-    for (const auto& ev : step.events) {
-      rec.events.push_back(ev);
-    }
-
-    if (cfg.fault_profile == "abort-before-endmarker-at-pos-3" && cmd.input_pos == 3) {
-      return rec;
-    }
-
-    CommandEndMarker marker;
-    marker.input_pos = cmd.input_pos;
-    marker.biz_seq = cmd.biz_seq;
-    marker.end_status = step.end_status;
-    marker.emitted_event_count = static_cast<uint32_t>(step.events.size());
-    marker.source_read_status = "ok";
-    rec.end_markers.push_back(std::move(marker));
-  }
-
-  const VisibilityScope scope =
-      cfg.sample_full_queue ? VisibilityScope::FullQueueOrder : VisibilityScope::TotalsOnly;
-  StateSample final_sample = adapter->CaptureStateSample(SamplePoint::EndOfRun, last_pos, scope);
-  rec.order_reported_active_qty = final_sample.reported_active_qty_by_order;
-  rec.order_raw_open_qty = final_sample.raw_open_qty_by_order;
-  rec.state_samples.push_back(std::move(final_sample));
-  rec.has_clean_eof_summary = true;
-  return rec;
-}
-
 } // namespace
+
+BuildMetadata MakeOrderBookBuildMetadata(const SideConfig& cfg) {
+  BuildMetadata meta;
+  meta.engine_id = cfg.engine_id;
+  meta.rule_version = cfg.rule_version;
+  meta.git_commit = REPLAYDELTA_GIT_COMMIT;
+  meta.compiler_ver = replaydelta::core::DetectCompilerVersion();
+  meta.cpp_std = "C++20";
+  meta.build_config = REPLAYDELTA_BUILD_CONFIG;
+  return meta;
+}
 
 std::unique_ptr<IOrderBookAdapter> CreateOrderBookAdapter(const SideConfig& cfg, std::string& error) {
   if (cfg.engine_id == "liquibook_v2") {
@@ -172,6 +119,8 @@ replaydelta::core::DiffReport BridgeOrderBookReport(const ReportModel& ob,
   rep.aligned_record_count = ob.aligned_slots.size();
   rep.baseline_has_end_marker = ob.baseline_meta.has_clean_eof_summary;
   rep.candidate_has_end_marker = ob.candidate_meta.has_clean_eof_summary;
+  rep.baseline_stream_complete = ob.baseline_meta.has_clean_eof_summary && !ob.baseline_meta.has_truncated_tail;
+  rep.candidate_stream_complete = ob.candidate_meta.has_clean_eof_summary && !ob.candidate_meta.has_truncated_tail;
 
   if (ob.comparability_verdict != ComparabilityVerdict::Comparable) {
     rep.not_comparable_reasons.push_back(std::string(to_string(ob.comparability_verdict)));
@@ -241,7 +190,7 @@ replaydelta::core::DiffReport BridgeOrderBookReport(const ReportModel& ob,
                     : (slot.candidate_cmd.has_value() ? slot.candidate_cmd->order_id
                                                       : ("#" + std::to_string(slot.input_pos)));
     const bool has_viol = viol_positions.count(slot.input_pos) > 0;
-    entry.status = slot_status_to_report_status(slot.slot_status, has_viol);
+    entry.status = slot_status_to_report_status(slot, has_viol);
 
     nlohmann::json b_events = nlohmann::json::array();
     for (const auto& ev : slot.baseline_events) b_events.push_back(to_json(ev));
@@ -324,6 +273,22 @@ replaydelta::core::DiffReport BridgeOrderBookReport(const ReportModel& ob,
   }
   rep.summary = sum.str();
 
+  nlohmann::json ob_meta{
+      {"attribution_status", std::string(to_string(ob.attribution_status))},
+      {"comparability_verdict", std::string(to_string(ob.comparability_verdict))},
+      {"queue_order_status", std::string(to_string(ob.queue_order_comparison_status))},
+      {"baseline_engine", ob.baseline_meta.effective_config.engine_id},
+      {"candidate_engine", ob.candidate_meta.effective_config.engine_id},
+      {"baseline_rule", ob.baseline_meta.effective_config.rule_version},
+      {"candidate_rule", ob.candidate_meta.effective_config.rule_version},
+      {"baseline_fault_profile", ob.baseline_meta.effective_config.fault_profile},
+      {"candidate_fault_profile", ob.candidate_meta.effective_config.fault_profile},
+      {"baseline_accounting_count", ob.baseline_accounting.size()},
+      {"candidate_accounting_count", ob.candidate_accounting.size()}};
+  if (!ob.exploration_boundary_note.empty()) {
+    ob_meta["exploration_boundary_note"] = ob.exploration_boundary_note;
+  }
+
   rep.metadata = nlohmann::json{
       {"orderbook_attribution_status", std::string(to_string(ob.attribution_status))},
       {"comparability_verdict", std::string(to_string(ob.comparability_verdict))},
@@ -335,7 +300,8 @@ replaydelta::core::DiffReport BridgeOrderBookReport(const ReportModel& ob,
       {"baseline_fault_profile", ob.baseline_meta.effective_config.fault_profile},
       {"candidate_fault_profile", ob.candidate_meta.effective_config.fault_profile},
       {"baseline_accounting_count", ob.baseline_accounting.size()},
-      {"candidate_accounting_count", ob.candidate_accounting.size()}};
+      {"candidate_accounting_count", ob.candidate_accounting.size()},
+      {"orderbook", std::move(ob_meta)}};
 
   return rep;
 }
@@ -359,7 +325,7 @@ bool CompareOrderBookCase(const std::filesystem::path& case_json_path,
   const auto tb0 = std::chrono::steady_clock::now();
   RunnerResult base_res = runner.Run(
       manifest, RunSide::Baseline, manifest.baseline_spec,
-      make_build_metadata(manifest.baseline_spec), reader, *base_adapter);
+      MakeOrderBookBuildMetadata(manifest.baseline_spec), reader, *base_adapter);
   const double base_ms =
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tb0).count();
   if (base_res.preflight_failed) {
@@ -370,7 +336,7 @@ bool CompareOrderBookCase(const std::filesystem::path& case_json_path,
   const auto tc0 = std::chrono::steady_clock::now();
   RunnerResult cand_res = runner.Run(
       manifest, RunSide::Candidate, manifest.candidate_spec,
-      make_build_metadata(manifest.candidate_spec), reader, *cand_adapter);
+      MakeOrderBookBuildMetadata(manifest.candidate_spec), reader, *cand_adapter);
   const double cand_ms =
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tc0).count();
   if (cand_res.preflight_failed) {
@@ -429,6 +395,7 @@ bool ReduceOrderBookCase(const std::filesystem::path& case_json_path,
 
   OrderBookInvariantsEvaluator evaluator;
   VerdictEngine verdict_engine;
+  RunnerOrchestrator runner;
 
   auto predicate = [&](const std::vector<replaydelta::core::TraceRecord>& subset) -> bool {
     std::vector<OrderCommand> sub_cmds;
@@ -438,11 +405,22 @@ bool ReduceOrderBookCase(const std::filesystem::path& case_json_path,
       sub_cmds.push_back(read_res.commands[idx]);
     }
     std::string run_err;
-    ExecutionRecord b_rec = run_in_memory_commands(manifest, manifest.baseline_spec, RunSide::Baseline, sub_cmds, run_err);
-    if (!run_err.empty()) return false;
-    ExecutionRecord c_rec = run_in_memory_commands(manifest, manifest.candidate_spec, RunSide::Candidate, sub_cmds, run_err);
-    if (!run_err.empty()) return false;
-    const ReportModel ob = verdict_engine.Evaluate(manifest, b_rec, c_rec, evaluator);
+    auto b_adapter = CreateOrderBookAdapter(manifest.baseline_spec, run_err);
+    if (!b_adapter) return false;
+    auto c_adapter = CreateOrderBookAdapter(manifest.candidate_spec, run_err);
+    if (!c_adapter) return false;
+
+    const RunnerResult b_res = runner.RunCommands(
+        manifest, RunSide::Baseline, manifest.baseline_spec,
+        MakeOrderBookBuildMetadata(manifest.baseline_spec), sub_cmds, *b_adapter, true);
+    if (b_res.preflight_failed) return false;
+
+    const RunnerResult c_res = runner.RunCommands(
+        manifest, RunSide::Candidate, manifest.candidate_spec,
+        MakeOrderBookBuildMetadata(manifest.candidate_spec), sub_cmds, *c_adapter, true);
+    if (c_res.preflight_failed) return false;
+
+    const ReportModel ob = verdict_engine.Evaluate(manifest, b_res.record, c_res.record, evaluator);
     return BridgeOrderBookReport(ob, "orderbook").verdict == target_verdict;
   };
 

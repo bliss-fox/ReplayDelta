@@ -1,5 +1,7 @@
 #include "replaydelta/adapters/orderbook/types.hpp"
 
+#include "replaydelta/core/util/sha256.hpp"
+
 #include <cctype>
 
 namespace replaydelta::adapters::orderbook {
@@ -111,15 +113,6 @@ std::string_view to_string(QueueOrderComparisonStatus v) {
   return "Unknown";
 }
 
-std::string_view to_string(RepeatabilityStatus v) {
-  switch (v) {
-    case RepeatabilityStatus::NotChecked: return "NotChecked";
-    case RepeatabilityStatus::Passed: return "Passed";
-    case RepeatabilityStatus::Failed: return "Failed";
-  }
-  return "Unknown";
-}
-
 std::string_view to_string(ConservationStatus v) {
   switch (v) {
     case ConservationStatus::Satisfied: return "Satisfied";
@@ -152,7 +145,6 @@ std::string_view to_string(ComparabilityVerdict v) {
     case ComparabilityVerdict::InputOrderMismatch: return "InputOrderMismatch";
     case ComparabilityVerdict::IncompleteEvidence: return "IncompleteEvidence";
     case ComparabilityVerdict::InputMismatchAndIncompleteEvidence: return "InputMismatchAndIncompleteEvidence";
-    case ComparabilityVerdict::SelfRepeatabilityFailed: return "SelfRepeatabilityFailed";
   }
   return "Unknown";
 }
@@ -166,7 +158,6 @@ std::string_view to_string(AttributionStatus v) {
     case AttributionStatus::InputMismatchAndInsufficientEvidence: return "InputMismatchAndInsufficientEvidence";
     case AttributionStatus::BothBuildsViolatedInvariant: return "BothBuildsViolatedInvariant";
     case AttributionStatus::SingleBuildViolatedInvariant: return "SingleBuildViolatedInvariant";
-    case AttributionStatus::SuspendedNonDeterministic: return "SuspendedNonDeterministic";
   }
   return "Unknown";
 }
@@ -266,102 +257,6 @@ std::optional<CommandEndStatus> parse_command_end_status(std::string_view s) {
   return std::nullopt;
 }
 
-std::optional<SamplePoint> parse_sample_point(std::string_view s) {
-  if (s == "AfterCommand") return SamplePoint::AfterCommand;
-  if (s == "AfterRestore") return SamplePoint::AfterRestore;
-  if (s == "EndOfRun") return SamplePoint::EndOfRun;
-  return std::nullopt;
-}
-
-std::optional<VisibilityScope> parse_visibility_scope(std::string_view s) {
-  if (s == "TotalsOnly") return VisibilityScope::TotalsOnly;
-  if (s == "FullQueueOrder") return VisibilityScope::FullQueueOrder;
-  return std::nullopt;
-}
-
-std::optional<QueueOrderComparisonStatus> parse_queue_order_comparison_status(std::string_view s) {
-  if (s == "Matched") return QueueOrderComparisonStatus::Matched;
-  if (s == "Diverged") return QueueOrderComparisonStatus::Diverged;
-  if (s == "UnknownTotalsOnly") return QueueOrderComparisonStatus::UnknownTotalsOnly;
-  if (s == "NotSampled") return QueueOrderComparisonStatus::NotSampled;
-  return std::nullopt;
-}
-
-std::optional<RepeatabilityStatus> parse_repeatability_status(std::string_view s) {
-  if (s == "NotChecked") return RepeatabilityStatus::NotChecked;
-  if (s == "Passed") return RepeatabilityStatus::Passed;
-  if (s == "Failed") return RepeatabilityStatus::Failed;
-  return std::nullopt;
-}
-
-std::optional<ConservationStatus> parse_conservation_status(std::string_view s) {
-  if (s == "Satisfied") return ConservationStatus::Satisfied;
-  if (s == "Violated") return ConservationStatus::Violated;
-  if (s == "Indeterminate") return ConservationStatus::Indeterminate;
-  return std::nullopt;
-}
-
-std::optional<PrefixInputStatus> parse_prefix_input_status(std::string_view s) {
-  if (s == "AllObservedMatch") return PrefixInputStatus::AllObservedMatch;
-  if (s == "PrefixInputMismatch") return PrefixInputStatus::PrefixInputMismatch;
-  if (s == "UnreadableInput") return PrefixInputStatus::UnreadableInput;
-  return std::nullopt;
-}
-
-std::optional<EvidenceCompleteness> parse_evidence_completeness(std::string_view s) {
-  if (s == "Complete") return EvidenceCompleteness::Complete;
-  if (s == "IncompleteEvidence") return EvidenceCompleteness::IncompleteEvidence;
-  return std::nullopt;
-}
-
-std::optional<ComparabilityVerdict> parse_comparability_verdict(std::string_view s) {
-  if (s == "Comparable") return ComparabilityVerdict::Comparable;
-  if (s == "InputOrderMismatch") return ComparabilityVerdict::InputOrderMismatch;
-  if (s == "IncompleteEvidence") return ComparabilityVerdict::IncompleteEvidence;
-  if (s == "InputMismatchAndIncompleteEvidence") return ComparabilityVerdict::InputMismatchAndIncompleteEvidence;
-  if (s == "SelfRepeatabilityFailed") return ComparabilityVerdict::SelfRepeatabilityFailed;
-  return std::nullopt;
-}
-
-std::optional<AttributionStatus> parse_attribution_status(std::string_view s) {
-  if (s == "ComparableMatch") return AttributionStatus::ComparableMatch;
-  if (s == "ComparableDivergence") return AttributionStatus::ComparableDivergence;
-  if (s == "SuspendedInputMismatch") return AttributionStatus::SuspendedInputMismatch;
-  if (s == "InsufficientEvidence") return AttributionStatus::InsufficientEvidence;
-  if (s == "InputMismatchAndInsufficientEvidence") return AttributionStatus::InputMismatchAndInsufficientEvidence;
-  if (s == "BothBuildsViolatedInvariant") return AttributionStatus::BothBuildsViolatedInvariant;
-  if (s == "SingleBuildViolatedInvariant") return AttributionStatus::SingleBuildViolatedInvariant;
-  if (s == "SuspendedNonDeterministic") return AttributionStatus::SuspendedNonDeterministic;
-  return std::nullopt;
-}
-
-std::optional<UnknownReason> parse_unknown_reason(std::string_view s) {
-  if (s == "NoMessageIndex") return UnknownReason::NoMessageIndex;
-  if (s == "TruncatedTail") return UnknownReason::TruncatedTail;
-  if (s == "MissingEndMarker") return UnknownReason::MissingEndMarker;
-  if (s == "AbortedCommand") return UnknownReason::AbortedCommand;
-  return std::nullopt;
-}
-
-std::optional<InvariantViolationKind> parse_invariant_violation_kind(std::string_view s) {
-  if (s == "FifoPriorityViolation") return InvariantViolationKind::FifoPriorityViolation;
-  if (s == "ConservationViolation") return InvariantViolationKind::ConservationViolation;
-  if (s == "PriceRuleViolation") return InvariantViolationKind::PriceRuleViolation;
-  if (s == "CancelCompletenessViolation") return InvariantViolationKind::CancelCompletenessViolation;
-  if (s == "UnexpectedBookState") return InvariantViolationKind::UnexpectedBookState;
-  if (s == "ProRataFormulaViolation") return InvariantViolationKind::ProRataFormulaViolation;
-  return std::nullopt;
-}
-
-std::optional<SlotStatus> parse_slot_status(std::string_view s) {
-  if (s == "Matched") return SlotStatus::Matched;
-  if (s == "ValidZeroOutput") return SlotStatus::ValidZeroOutput;
-  if (s == "InputMismatch") return SlotStatus::InputMismatch;
-  if (s == "OutputDiverged") return SlotStatus::OutputDiverged;
-  if (s == "IncompleteOrUnknown") return SlotStatus::IncompleteOrUnknown;
-  return std::nullopt;
-}
-
 int attribution_exit_code(AttributionStatus status) {
   switch (status) {
     case AttributionStatus::ComparableMatch: return 0;
@@ -371,7 +266,6 @@ int attribution_exit_code(AttributionStatus status) {
     case AttributionStatus::InputMismatchAndInsufficientEvidence: return 13;
     case AttributionStatus::BothBuildsViolatedInvariant: return 14;
     case AttributionStatus::SingleBuildViolatedInvariant: return 14;
-    case AttributionStatus::SuspendedNonDeterministic: return 15;
   }
   return 2;
 }
@@ -395,23 +289,11 @@ bool is_valid_fault_profile(std::string_view fault_profile) {
          fault_profile == "trust-raw-open-qty-after-cancel" ||
          fault_profile == "swap-first-two-buyers" ||
          fault_profile == "abort-before-endmarker-at-pos-3" ||
-         fault_profile == "pro-rata-equal-split" ||
-         fault_profile == "corrupt-snapshot-swap-first-two-buyers";
+         fault_profile == "pro-rata-equal-split";
 }
 
 bool is_valid_sha256_hex(std::string_view hex) {
-  if (hex.size() != 64) {
-    return false;
-  }
-  for (const char ch : hex) {
-    const unsigned char uch = static_cast<unsigned char>(ch);
-    const bool is_digit = (uch >= '0' && uch <= '9');
-    const bool is_lower_hex = (uch >= 'a' && uch <= 'f');
-    if (!is_digit && !is_lower_hex) {
-      return false;
-    }
-  }
-  return true;
+  return replaydelta::core::IsLowerHexSha256(hex);
 }
 
 } // namespace replaydelta::adapters::orderbook

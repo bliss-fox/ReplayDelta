@@ -115,6 +115,8 @@ struct DiffReport {
   size_t aligned_record_count{0};
   bool baseline_has_end_marker{false};
   bool candidate_has_end_marker{false};
+  std::optional<bool> baseline_stream_complete;
+  std::optional<bool> candidate_stream_complete;
 
   std::vector<std::string> not_comparable_reasons;
   size_t total_diff_records{0};

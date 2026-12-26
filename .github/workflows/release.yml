@@ -131,6 +131,14 @@ jobs:
           $stageDir = "build/stage/$pkgName"
           cmake --install build --prefix $stageDir
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # Smoke-test installed binary directly from staged install tree before archiving.
+          $installedExe = Join-Path $stageDir "bin/replaydelta.exe"
+          & $installedExe --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & $installedExe diff "$stageDir/share/replaydelta/cases/generic_jsonl_demo/baseline.jsonl" "$stageDir/share/replaydelta/cases/generic_jsonl_demo/candidate.jsonl" --rules "$stageDir/share/replaydelta/cases/generic_jsonl_demo/rules.json" --out-dir "build/install_smoke_out"
+          if ($LASTEXITCODE -ne 11) { exit 1 }
+
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Compress-Archive -Path $stageDir -DestinationPath "dist/$pkgName.zip" -Force
 
@@ -148,6 +156,19 @@ jobs:
           PKG_NAME="replaydelta-${VERSION}-${PLATFORM}"
           STAGE_DIR="build/stage/${PKG_NAME}"
           cmake --install build --prefix "${STAGE_DIR}"
+
+          # Smoke-test installed binary directly from staged install tree before archiving.
+          "${STAGE_DIR}/bin/replaydelta" --version
+          set +e
+          "${STAGE_DIR}/bin/replaydelta" diff \
+            "${STAGE_DIR}/share/replaydelta/cases/generic_jsonl_demo/baseline.jsonl" \
+            "${STAGE_DIR}/share/replaydelta/cases/generic_jsonl_demo/candidate.jsonl" \
+            --rules "${STAGE_DIR}/share/replaydelta/cases/generic_jsonl_demo/rules.json" \
+            --out-dir "build/install_smoke_out"
+          rc=$?
+          set -e
+          test "$rc" -eq 11
+
           mkdir -p dist
           COPYFILE_DISABLE=1 tar -C build/stage -czf "dist/${PKG_NAME}.tar.gz" "${PKG_NAME}"
 

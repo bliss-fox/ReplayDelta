@@ -124,6 +124,7 @@ std::string RecoveryCoordinator::ComputeCanonicalPayloadHash(const OrderCommand&
 bool RecoveryCoordinator::OpenAndRecover(const std::filesystem::path& db_path,
                                          RecoverySummary& summary,
                                          std::string& error) {
+  recovered_ready_ = false;
   if (!store_.Open(db_path, error)) {
     fenced_recovery_required_ = true;
     return false;
@@ -135,6 +136,7 @@ bool RecoveryCoordinator::RecoverFromStore(RecoverySummary& summary, std::string
   summary = RecoverySummary{};
   summary.sqlite_lib_version = JournalStore::SqliteLibVersion();
 
+  recovered_ready_ = false;
   if (!store_.IsOpen()) {
     error = "JournalStore is not open";
     fenced_recovery_required_ = true;
@@ -193,14 +195,12 @@ bool RecoveryCoordinator::RecoverFromStore(RecoverySummary& summary, std::string
       return false;
     }
     restored_seq = cp->checkpoint_seq;
-    last_checkpoint_seq_ = cp->checkpoint_seq;
   } else {
     if (meta.last_checkpoint_seq != 0) {
       error = "RecoveryMetaMismatch: checkpoints table is empty but recovery_meta.last_checkpoint_seq=" +
               std::to_string(meta.last_checkpoint_seq);
       return false;
     }
-    last_checkpoint_seq_ = 0;
   }
 
   // Replay committed suffix strictly in seq ASC with external side-effect delivery disabled.
@@ -266,6 +266,7 @@ bool RecoveryCoordinator::RecoverFromStore(RecoverySummary& summary, std::string
 
   last_committed_seq_ = current_seq;
   fenced_recovery_required_ = false;
+  recovered_ready_ = true;
 
   summary.restored_checkpoint_seq = restored_seq;
   summary.replayed_suffix_events = static_cast<uint64_t>(suffix.size());
@@ -278,6 +279,10 @@ bool RecoveryCoordinator::RecoverFromStore(RecoverySummary& summary, std::string
 bool RecoveryCoordinator::TakeCheckpoint(uint64_t& out_checkpoint_seq, std::string& error) {
   if (fenced_recovery_required_) {
     error = "FencedRecoveryRequired: cannot take checkpoint before RecoverFromStore completes";
+    return false;
+  }
+  if (!store_.IsOpen() || !recovered_ready_) {
+    error = "RecoveryCoordinator is not open; call OpenAndRecover() first";
     return false;
   }
   if (!store_.BeginImmediate(error)) {
@@ -297,7 +302,6 @@ bool RecoveryCoordinator::TakeCheckpoint(uint64_t& out_checkpoint_seq, std::stri
     return false;
   }
 
-  last_checkpoint_seq_ = cp.checkpoint_seq;
   out_checkpoint_seq = cp.checkpoint_seq;
   return true;
 }
@@ -310,6 +314,11 @@ SubmitOutcome RecoveryCoordinator::SubmitCommand(const std::string& request_key,
   if (fenced_recovery_required_) {
     out.status = SubmitStatus::FencedRecoveryRequired;
     out.error_message = "FencedRecoveryRequired: store commit failed previously; call RecoverFromStore() first";
+    return out;
+  }
+  if (!store_.IsOpen() || !recovered_ready_) {
+    out.status = SubmitStatus::StoreError;
+    out.error_message = "RecoveryCoordinator is not open; call OpenAndRecover() first";
     return out;
   }
   if (request_key.empty()) {
@@ -401,9 +410,6 @@ SubmitOutcome RecoveryCoordinator::SubmitCommand(const std::string& request_key,
   journal_ev.committed_at_ns = steady_now_ns();
 
   const bool inserted = store_.InsertEventAndAdvanceMeta(journal_ev, err);
-  if (inserted && hooks.before_commit_hook) {
-    hooks.before_commit_hook();
-  }
 
   bool committed = false;
   if (inserted && !hooks.force_commit_failure) {
@@ -415,6 +421,7 @@ SubmitOutcome RecoveryCoordinator::SubmitCommand(const std::string& request_key,
   if (!committed) {
     store_.Rollback();
     fenced_recovery_required_ = true;
+    recovered_ready_ = false;
     out.status = SubmitStatus::CommitFailedRetryable;
     out.error_message = "CommitFailedRetryable: " + err + " (fenced until RecoverFromStore completes)";
     return out;
@@ -422,11 +429,6 @@ SubmitOutcome RecoveryCoordinator::SubmitCommand(const std::string& request_key,
 
   last_committed_seq_ = next_seq;
 
-  if (hooks.after_commit_before_receipt_hook) {
-    hooks.after_commit_before_receipt_hook();
-  }
-
-  ++external_delivery_count_;
   out.status = SubmitStatus::Committed;
   out.seq = next_seq;
   out.reused = false;
@@ -442,6 +444,14 @@ bool RecoveryCoordinator::CheckStoreIntegrity(std::string& result_out, std::stri
 bool RecoveryCoordinator::ExportCommittedToMcap(const std::filesystem::path& out_mcap_path,
                                                 const std::string& channel_name,
                                                 std::string& error) const {
+  if (fenced_recovery_required_) {
+    error = "FencedRecoveryRequired: cannot export committed MCAP while memory state is fenced; call RecoverFromStore() first";
+    return false;
+  }
+  if (!store_.IsOpen() || !recovered_ready_) {
+    error = "RecoveryCoordinator is not open; call OpenAndRecover() first";
+    return false;
+  }
   std::vector<CommittedJournalEvent> all_events;
   if (!store_.LoadAllEvents(all_events, error)) {
     return false;
@@ -485,6 +495,10 @@ bool RecoveryCoordinator::ExportCommittedExecutionRecord(
     error = "FencedRecoveryRequired: cannot export ExecutionRecord while memory state is fenced; call RecoverFromStore() first";
     return false;
   }
+  if (!store_.IsOpen() || !recovered_ready_) {
+    error = "RecoveryCoordinator is not open; call OpenAndRecover() first";
+    return false;
+  }
   std::vector<CommittedJournalEvent> all_events;
   if (!store_.LoadAllEvents(all_events, error)) {
     return false;
@@ -498,7 +512,6 @@ bool RecoveryCoordinator::ExportCommittedExecutionRecord(
   out_record.effective_config = effective_config;
   out_record.mcap_read_ok = true;
   out_record.has_clean_eof_summary = true;
-  out_record.repeatability_status = replaydelta::adapters::orderbook::RepeatabilityStatus::NotChecked;
 
   uint64_t last_pos = 0;
   for (const auto& ev : all_events) {

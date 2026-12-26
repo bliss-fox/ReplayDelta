@@ -1,5 +1,7 @@
 #include "replaydelta/recovery/journal_store.hpp"
 
+#include "replaydelta/core/util/utf8_path.hpp"
+
 #include <sqlite3.h>
 
 #include <algorithm>
@@ -101,11 +103,6 @@ std::string read_col_text(sqlite3_stmt* stmt, int col) {
   return std::string(reinterpret_cast<const char*>(ptr), static_cast<size_t>(bytes));
 }
 
-std::string path_to_utf8(const std::filesystem::path& p) {
-  const auto u8 = p.u8string();
-  return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
-}
-
 } // namespace
 
 JournalStore::~JournalStore() {
@@ -137,6 +134,10 @@ void JournalStore::Close() {
 }
 
 bool JournalStore::ExecSimple(const char* sql, std::string& error) {
+  if (db_ == nullptr) {
+    error = "JournalStore is not open";
+    return false;
+  }
   char* errmsg = nullptr;
   const int rc = sqlite3_exec(db_, sql, nullptr, nullptr, &errmsg);
   if (rc != SQLITE_OK) {
@@ -150,6 +151,10 @@ bool JournalStore::ExecSimple(const char* sql, std::string& error) {
 }
 
 bool JournalStore::QuerySingleText(const char* sql, std::string& out, std::string& error) const {
+  if (db_ == nullptr) {
+    error = "JournalStore is not open";
+    return false;
+  }
   StmtGuard guard;
   if (sqlite3_prepare_v2(db_, sql, -1, &guard.stmt, nullptr) != SQLITE_OK) {
     error = sqlite3_errmsg(db_);
@@ -165,6 +170,10 @@ bool JournalStore::QuerySingleText(const char* sql, std::string& out, std::strin
 }
 
 bool JournalStore::QuerySingleInt64(const char* sql, int64_t& out, std::string& error) const {
+  if (db_ == nullptr) {
+    error = "JournalStore is not open";
+    return false;
+  }
   StmtGuard guard;
   if (sqlite3_prepare_v2(db_, sql, -1, &guard.stmt, nullptr) != SQLITE_OK) {
     error = sqlite3_errmsg(db_);
@@ -190,7 +199,7 @@ bool JournalStore::Open(const std::filesystem::path& db_path, std::string& error
     }
   }
 
-  const std::string utf8_path = path_to_utf8(db_path);
+  const std::string utf8_path = replaydelta::core::PathToUtf8(db_path);
   const int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE;
   if (sqlite3_open_v2(utf8_path.c_str(), &db_, flags, nullptr) != SQLITE_OK) {
     error = db_ != nullptr ? std::string(sqlite3_errmsg(db_)) : "sqlite3_open_v2 failed";
@@ -287,6 +296,10 @@ void JournalStore::Rollback() noexcept {
 }
 
 bool JournalStore::LoadMeta(RecoveryMeta& out, std::string& error) const {
+  if (db_ == nullptr) {
+    error = "JournalStore is not open";
+    return false;
+  }
   StmtGuard guard;
   static constexpr const char* kSql =
       "SELECT last_committed_seq, last_checkpoint_seq FROM recovery_meta WHERE id = 1;";
@@ -312,6 +325,10 @@ bool JournalStore::FindEventByRequestKey(const std::string& request_key,
                                          std::optional<CommittedJournalEvent>& out,
                                          std::string& error) const {
   out.reset();
+  if (db_ == nullptr) {
+    error = "JournalStore is not open";
+    return false;
+  }
   StmtGuard guard;
   static constexpr const char* kSql =
       "SELECT seq, request_key, payload_hash, cmd_blob, result_blob, book_digest, committed_at_ns "
@@ -346,6 +363,10 @@ bool JournalStore::FindEventByRequestKey(const std::string& request_key,
 }
 
 bool JournalStore::InsertEventAndAdvanceMeta(const CommittedJournalEvent& ev, std::string& error) {
+  if (db_ == nullptr) {
+    error = "JournalStore is not open";
+    return false;
+  }
   {
     StmtGuard guard;
     static constexpr const char* kInsertSql =
@@ -392,6 +413,10 @@ bool JournalStore::InsertEventAndAdvanceMeta(const CommittedJournalEvent& ev, st
 }
 
 bool JournalStore::SaveCheckpointAndAdvanceMeta(const StoredCheckpoint& cp, std::string& error) {
+  if (db_ == nullptr) {
+    error = "JournalStore is not open";
+    return false;
+  }
   {
     StmtGuard guard;
     static constexpr const char* kInsertSql =
@@ -438,6 +463,10 @@ bool JournalStore::SaveCheckpointAndAdvanceMeta(const StoredCheckpoint& cp, std:
 bool JournalStore::LoadLatestCheckpoint(std::optional<StoredCheckpoint>& out,
                                         std::string& error) const {
   out.reset();
+  if (db_ == nullptr) {
+    error = "JournalStore is not open";
+    return false;
+  }
   StmtGuard guard;
   static constexpr const char* kSql =
       "SELECT checkpoint_seq, schema_version, rule_version, engine_version, state_blob, state_sha256 "
@@ -472,6 +501,10 @@ bool JournalStore::LoadEventsAfter(uint64_t after_seq,
                                    std::vector<CommittedJournalEvent>& out,
                                    std::string& error) const {
   out.clear();
+  if (db_ == nullptr) {
+    error = "JournalStore is not open";
+    return false;
+  }
   StmtGuard guard;
   static constexpr const char* kSql =
       "SELECT seq, request_key, payload_hash, cmd_blob, result_blob, book_digest, committed_at_ns "

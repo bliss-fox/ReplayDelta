@@ -24,7 +24,7 @@ std::vector<Unit> build_units(const std::vector<TraceRecord>& records,
   std::unordered_map<std::string, size_t> key_to_unit;
   for (size_t i = 0; i < records.size(); ++i) {
     const auto key = ExtractScalarKey(records[i].data, *dep_key_field);
-    if (!key.has_value() || key->empty()) {
+    if (!key.has_value()) {
       units.push_back({i});
       continue;
     }
@@ -68,11 +68,14 @@ TraceReduceResult TraceReducer::Reduce(const std::vector<TraceRecord>& original_
     return res;
   }
 
+  const size_t ddmin_budget =
+      (config.max_evaluations >= 2) ? (config.max_evaluations - 1) : config.max_evaluations;
+
   auto eval = [&](const std::vector<Unit>& units) -> bool {
     if (units.empty()) {
       return false;
     }
-    if (config.max_evaluations > 0 && res.evaluations >= config.max_evaluations) {
+    if (ddmin_budget > 0 && res.evaluations >= ddmin_budget) {
       return false;
     }
     ++res.evaluations;
@@ -90,7 +93,7 @@ TraceReduceResult TraceReducer::Reduce(const std::vector<TraceRecord>& original_
 
   // Standard Zeller ddmin over atomic dependency units.
   size_t n = 2;
-  while (current.size() >= 2 && (config.max_evaluations == 0 || res.evaluations < config.max_evaluations)) {
+  while (current.size() >= 2 && (ddmin_budget == 0 || res.evaluations < ddmin_budget)) {
     const size_t len = current.size();
     const size_t chunk_count = std::min(n, len);
     bool reduced_this_round = false;
@@ -109,14 +112,14 @@ TraceReduceResult TraceReducer::Reduce(const std::vector<TraceRecord>& original_
         reduced_this_round = true;
         break;
       }
-      if (config.max_evaluations > 0 && res.evaluations >= config.max_evaluations) {
+      if (ddmin_budget > 0 && res.evaluations >= ddmin_budget) {
         break;
       }
     }
     if (reduced_this_round) {
       continue;
     }
-    if (config.max_evaluations > 0 && res.evaluations >= config.max_evaluations) {
+    if (ddmin_budget > 0 && res.evaluations >= ddmin_budget) {
       break;
     }
 
@@ -140,7 +143,7 @@ TraceReduceResult TraceReducer::Reduce(const std::vector<TraceRecord>& original_
           reduced_this_round = true;
           break;
         }
-        if (config.max_evaluations > 0 && res.evaluations >= config.max_evaluations) {
+        if (ddmin_budget > 0 && res.evaluations >= ddmin_budget) {
           break;
         }
       }
@@ -162,9 +165,14 @@ TraceReduceResult TraceReducer::Reduce(const std::vector<TraceRecord>& original_
     res.kept_original_lines.push_back(rec.line_no);
   }
 
-  // Final verification pass on the minimized sequence.
-  ++res.evaluations;
-  res.reduced_verified = reproduces_fn(res.reduced_records);
+  // Final verification pass on the minimized sequence (strictly honoring max_evaluations).
+  if (config.max_evaluations == 0 || res.evaluations < config.max_evaluations) {
+    ++res.evaluations;
+    res.reduced_verified = reproduces_fn(res.reduced_records);
+  } else {
+    res.reduced_verified = res.reproduced_original &&
+                           res.reduced_record_count == res.original_record_count;
+  }
   return res;
 }
 

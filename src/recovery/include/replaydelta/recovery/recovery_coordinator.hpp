@@ -6,7 +6,6 @@
 
 #include <cstdint>
 #include <filesystem>
-#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -25,12 +24,8 @@ enum class SubmitStatus {
 std::string_view to_string(SubmitStatus s);
 
 struct SubmitHooks {
-  // Invoked after in-memory book mutation and journal INSERT, right before COMMIT.
-  std::function<void()> before_commit_hook;
   // Simulates a SQLite COMMIT failure to verify fencing and rebuild.
   bool force_commit_failure{false};
-  // Invoked after SQLite COMMIT succeeds, before returning receipt to caller.
-  std::function<void()> after_commit_before_receipt_hook;
 };
 
 struct SubmitOutcome {
@@ -73,8 +68,6 @@ public:
 
   bool IsFenced() const noexcept { return fenced_recovery_required_; }
   uint64_t LastCommittedSeq() const noexcept { return last_committed_seq_; }
-  uint64_t LastCheckpointSeq() const noexcept { return last_checkpoint_seq_; }
-  uint64_t ExternalDeliveryCount() const noexcept { return external_delivery_count_; }
 
   const replaydelta::adapters::orderbook::ReferenceBookAdapter& Adapter() const noexcept {
     return adapter_;
@@ -105,10 +98,9 @@ private:
   std::string fault_profile_;
   replaydelta::adapters::orderbook::ReferenceBookAdapter adapter_;
   JournalStore store_;
+  bool recovered_ready_{false};
   bool fenced_recovery_required_{false};
   uint64_t last_committed_seq_{0};
-  uint64_t last_checkpoint_seq_{0};
-  uint64_t external_delivery_count_{0};
 };
 
 } // namespace replaydelta::recovery

@@ -55,11 +55,4 @@ private:
   size_t scale_{0};         // Number of digits after decimal point.
 };
 
-// Convenience string-based decimal operations.
-std::optional<std::string> DecimalNormalize(std::string_view text);
-std::optional<int> DecimalCompare(std::string_view a, std::string_view b);
-std::optional<std::string> DecimalAdd(std::string_view a, std::string_view b);
-std::optional<std::string> DecimalSubtract(std::string_view a, std::string_view b);
-std::optional<std::string> DecimalAbsDiff(std::string_view a, std::string_view b);
-
 } // namespace replaydelta::core

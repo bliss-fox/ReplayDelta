@@ -61,10 +61,27 @@ const nlohmann::json* find_revision_record(const nlohmann::json& doc, uint64_t t
   return nullptr;
 }
 
-bool is_metadata_only_param_key(std::string_view key) noexcept {
-  return key == "density_source" || key == "description" || key == "note" ||
-         key == "notes" || key == "comment" || key == "source" ||
-         key == "revision" || key == "timestamp";
+bool is_metadata_only_param(std::string_view full_path, std::string_view key) noexcept {
+  if (key == "density_source" || key == "description" || key == "note" ||
+      key == "notes" || key == "comment") {
+    return true;
+  }
+  // Only suppress direct revision tags on standard sections (e.g. "geometry.revision"),
+  // never suppress model parameters like "simulation.source" or "design.timestamp".
+  if (key == "revision" &&
+      (full_path == "geometry.revision" || full_path == "design.revision" ||
+       full_path == "simulation.revision")) {
+    return true;
+  }
+  return false;
+}
+
+bool is_all_ascii_digits(std::string_view s) noexcept {
+  if (s.empty()) return false;
+  for (char c : s) {
+    if (c < '0' || c > '9') return false;
+  }
+  return true;
 }
 
 struct ParamScalar {
@@ -99,10 +116,10 @@ void flatten_parameters(const nlohmann::json& node,
                         std::map<std::string, ParamScalar>& out_params) {
   if (node.is_object()) {
     for (auto it = node.begin(); it != node.end(); ++it) {
-      if (is_metadata_only_param_key(it.key())) {
+      const std::string next = prefix.empty() ? it.key() : (prefix + "." + it.key());
+      if (is_metadata_only_param(next, it.key())) {
         continue;
       }
-      const std::string next = prefix.empty() ? it.key() : (prefix + "." + it.key());
       flatten_parameters(it.value(), next, out_params);
     }
     return;
@@ -164,14 +181,15 @@ bool param_matches_vary_selector(std::string_view param_path, std::string_view s
   }
 
   // Leaf segment match: selector="density_kg_m3" matches "design.part.density_kg_m3"
+  // Never allow purely numeric array indices (like --vary 0 or --vary 1) to match via leaf fallback!
   const size_t last_dot = param_path.rfind('.');
   if (last_dot != std::string_view::npos) {
     const std::string_view leaf = param_path.substr(last_dot + 1);
-    if (leaf == selector) {
+    if (!is_all_ascii_digits(leaf) && leaf == selector) {
       return true;
     }
 
-    // 3D vector axis alias: "...<stem>_<unit>.<0|1|2>" -> "<stem>_<x|y|z>_<unit>" and "<stem>.<x|y|z>"
+    // 3D vector axis alias: "...<stem>_<unit>.<0|1|2>" -> "<stem>_<x|y|z>_<unit>" and "<stem>_<x|y|z>"
     if (leaf == "0" || leaf == "1" || leaf == "2") {
       const char axis = (leaf == "0") ? 'x' : ((leaf == "1") ? 'y' : 'z');
       const std::string_view parent_path = param_path.substr(0, last_dot);
@@ -179,7 +197,7 @@ bool param_matches_vary_selector(std::string_view param_path, std::string_view s
       const std::string_view parent_leaf =
           (prev_dot == std::string_view::npos) ? parent_path : parent_path.substr(prev_dot + 1);
 
-      if (parent_leaf == selector) {
+      if (!is_all_ascii_digits(parent_leaf) && parent_leaf == selector) {
         return true;
       }
       // e.g. parent_leaf = "pivot_mm" or "hinge_pivot_mm", axis = 'x' => "pivot_x_mm" / "hinge_pivot_x_mm"
@@ -213,43 +231,63 @@ bool is_declared_varied(std::string_view param_path, const std::vector<std::stri
 
 // Extracts trajectory frames from either "snapshots" or "trajectory" array; if neither exists,
 // synthesizes a single summary record from top-level scalar outputs so single-shot worlds work too.
-TraceStream extract_trajectory_stream(const nlohmann::json& rec,
-                                      const std::string& label,
-                                      const std::string& file_sha256,
-                                      const std::string& status,
-                                      std::optional<std::string>& out_detected_key) {
-  TraceStream stream;
-  stream.source_label = label;
-  stream.source_sha256 = file_sha256;
+// Fails cleanly (returns false) if snapshots/trajectory is non-array/non-null or contains non-object elements.
+bool extract_trajectory_stream(const nlohmann::json& rec,
+                               const std::string& label,
+                               const std::string& file_sha256,
+                               const std::string& status,
+                               TraceStream& out_stream,
+                               std::optional<std::string>& out_detected_key,
+                               std::string& error) {
+  out_stream = TraceStream{};
+  out_stream.source_label = label;
+  out_stream.source_sha256 = file_sha256;
   out_detected_key.reset();
 
+  if (rec.contains("snapshots") && !rec["snapshots"].is_null() && !rec["snapshots"].is_array()) {
+    error = "Genesis record '" + label + "' field 'snapshots' must be a JSON array";
+    return false;
+  }
+  if (rec.contains("trajectory") && !rec["trajectory"].is_null() && !rec["trajectory"].is_array()) {
+    error = "Genesis record '" + label + "' field 'trajectory' must be a JSON array";
+    return false;
+  }
+
   const nlohmann::json* frames = nullptr;
+  const char* frames_field = nullptr;
   if (rec.contains("snapshots") && rec["snapshots"].is_array()) {
     frames = &rec["snapshots"];
+    frames_field = "snapshots";
   } else if (rec.contains("trajectory") && rec["trajectory"].is_array()) {
     frames = &rec["trajectory"];
+    frames_field = "trajectory";
   }
 
   if (frames != nullptr) {
-    // Auto-detect frame alignment key if present on the first object.
-    if (!frames->empty() && (*frames)[0].is_object()) {
-      for (const char* candidate_key : {"time_us", "step", "frame_index", "t"}) {
-        if ((*frames)[0].contains(candidate_key)) {
-          out_detected_key = candidate_key;
-          break;
-        }
-      }
-    }
-
     uint64_t idx = 0;
     for (const auto& frame : *frames) {
       ++idx;
-      if (!frame.is_object()) continue;
+      if (!frame.is_object()) {
+        error = "Genesis record '" + label + "' " + std::string(frames_field) +
+                " element #" + std::to_string(idx) + " must be a JSON object";
+        return false;
+      }
       TraceRecord tr;
       tr.line_no = idx;
       tr.data = frame;
       tr.raw_line = frame.dump();
-      stream.records.push_back(std::move(tr));
+      out_stream.records.push_back(std::move(tr));
+    }
+
+    // Auto-detect frame alignment key if present on the first object.
+    if (!out_stream.records.empty()) {
+      const auto& first = out_stream.records[0].data;
+      for (const char* candidate_key : {"time_us", "step", "frame_index", "t"}) {
+        if (first.contains(candidate_key)) {
+          out_detected_key = candidate_key;
+          break;
+        }
+      }
     }
   } else {
     // Single-shot record: gather top-level output scalars (excluding config/meta sections).
@@ -267,23 +305,32 @@ TraceStream extract_trajectory_stream(const nlohmann::json& rec,
     tr.line_no = 1;
     tr.data = summary;
     tr.raw_line = summary.dump();
-    stream.records.push_back(std::move(tr));
+    out_stream.records.push_back(std::move(tr));
   }
 
-  stream.has_end_marker = (status == "completed");
-  return stream;
+  out_stream.has_end_marker = (status == "completed");
+  return true;
+}
+
+std::optional<BigDecimal> parse_json_decimal(const nlohmann::json& v) {
+  if (v.is_number()) {
+    return BigDecimal::FromJsonNumber(v);
+  }
+  if (v.is_string()) {
+    return BigDecimal::Parse(v.get_ref<const std::string&>());
+  }
+  return std::nullopt;
 }
 
 // Checks whether a record has top-level scalar accuracy check (absolute_error_rad_s2 <= tolerance_rad_s2).
 void check_record_solver_error_bound(const nlohmann::json& rec,
                                      const std::string& side_name,
                                      std::vector<RuleViolation>& out_violations) {
-  if (!rec.contains("absolute_error_rad_s2") || !rec.contains("tolerance_rad_s2") ||
-      !rec["absolute_error_rad_s2"].is_number() || !rec["tolerance_rad_s2"].is_number()) {
+  if (!rec.contains("absolute_error_rad_s2") || !rec.contains("tolerance_rad_s2")) {
     return;
   }
-  const auto err_d = BigDecimal::FromJsonNumber(rec["absolute_error_rad_s2"]);
-  const auto tol_d = BigDecimal::FromJsonNumber(rec["tolerance_rad_s2"]);
+  const auto err_d = parse_json_decimal(rec["absolute_error_rad_s2"]);
+  const auto tol_d = parse_json_decimal(rec["tolerance_rad_s2"]);
   if (err_d.has_value() && tol_d.has_value() && err_d->Abs() > *tol_d) {
     out_violations.push_back(RuleViolation{
         side_name,
@@ -415,8 +462,12 @@ bool GenesisPlugin::CompareWorldRevisions(const GenesisCompareOptions& options,
   const std::string cand_label =
       PathFilenameUtf8(cand_path) + "#rev=" + std::to_string(options.candidate_revision);
 
-  TraceStream base_stream = extract_trajectory_stream(*base_rec, base_label, base_sha, base_status, base_detected_key);
-  TraceStream cand_stream = extract_trajectory_stream(*cand_rec, cand_label, cand_sha, cand_status, cand_detected_key);
+  TraceStream base_stream;
+  TraceStream cand_stream;
+  if (!extract_trajectory_stream(*base_rec, base_label, base_sha, base_status, base_stream, base_detected_key, error) ||
+      !extract_trajectory_stream(*cand_rec, cand_label, cand_sha, cand_status, cand_stream, cand_detected_key, error)) {
+    return false;
+  }
 
   DiffConfig cfg = options.diff_config;
   if (!cfg.key_field.has_value()) {

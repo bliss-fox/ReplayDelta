@@ -2,8 +2,12 @@
 
 #include "replaydelta/core/report/diff_report.hpp"
 #include "replaydelta/core/report/html_report.hpp"
+#include "replaydelta/core/util/utf8_path.hpp"
 
 #include <nlohmann/json.hpp>
+
+#include <chrono>
+#include <filesystem>
 
 using namespace replaydelta::core;
 
@@ -19,6 +23,10 @@ TEST_CASE("DiffReport JSON round-trip and terminal summary formatting", "[html_r
   r.baseline_record_count = 3;
   r.candidate_record_count = 3;
   r.aligned_record_count = 3;
+  r.baseline_has_end_marker = true;
+  r.candidate_has_end_marker = true;
+  r.baseline_stream_complete = true;
+  r.candidate_stream_complete = false;
   r.total_diff_records = 1;
   r.total_field_diffs = 1;
   r.first_output_diff = FieldDiff{2, 2, 2, "k2", "price", "10.0", "10.5", "0.5", "abs=0.01", false};
@@ -37,6 +45,12 @@ TEST_CASE("DiffReport JSON round-trip and terminal summary formatting", "[html_r
   CHECK(parsed.verdict == Verdict::RuleViolation);
   CHECK(parsed.exit_code == 11);
   CHECK(parsed.case_id == "roundtrip_demo");
+  CHECK(parsed.baseline_has_end_marker);
+  CHECK(parsed.candidate_has_end_marker);
+  REQUIRE(parsed.baseline_stream_complete.has_value());
+  REQUIRE(parsed.candidate_stream_complete.has_value());
+  CHECK(*parsed.baseline_stream_complete == true);
+  CHECK(*parsed.candidate_stream_complete == false);
   REQUIRE(parsed.first_output_diff.has_value());
   CHECK(parsed.first_output_diff->abs_diff == "0.5");
   REQUIRE(parsed.chunk_summary.has_value());
@@ -110,4 +124,92 @@ TEST_CASE("DiffReportFromJson rejects wrong-type JSON fields without throwing", 
   CHECK_FALSE(DiffReportFromJson(nlohmann::json::parse(R"({"schema_version":123,"verdict":"MATCH"})"), out, err));
   CHECK_FALSE(DiffReportFromJson(nlohmann::json::parse(R"({"schema_version":"rd.report.v2","verdict":42})"), out, err));
   CHECK_FALSE(DiffReportFromJson(nlohmann::json::parse(R"({"schema_version":"rd.report.v2","verdict":"DIFF","exit_code":"ten"})"), out, err));
+}
+
+TEST_CASE("Stage 2B coverage: HTML metadata panel, Violations filter, lazy raw JSON, debounce, non-UTF-8 sanitization, signed ints", "[html_report]") {
+  DiffReport r;
+  r.mode = "diff";
+  r.case_id = "stage2b_html";
+  r.verdict = Verdict::RuleViolation;
+  r.exit_code = 11;
+  r.summary = "metadata & filter check";
+  r.baseline_label = std::string("bad_\xFF\xFE_base.jsonl");
+  r.candidate_label = "cand.jsonl";
+  r.aligned_record_count = 1;
+  r.metadata = nlohmann::json{
+      {"genesis", {{"changed_params", {"pivot_x_mm"}}, {"confounded_params", nlohmann::json::array()}}},
+      {"orderbook", {{"exploration_boundary_note", "External-feedback isolation <script>alert(1)</script>"}}},
+      {"recovery", {{"all_checks_passed", true}}},
+      {"custom_key", "custom_value"}};
+
+  RecordDiffEntry rec;
+  rec.record_index = 1;
+  rec.key = "#1";
+  rec.status = "input_mismatch";
+  rec.baseline_json = nlohmann::json{{"input", {{"x", 1}}}, {"v", -5}};
+  rec.candidate_json = nlohmann::json{{"input", {{"x", 2}}}, {"v", -5}};
+  r.records.push_back(std::move(rec));
+  r.violations.push_back(RuleViolation{
+      "candidate", "nn_v", "non_negative", 1, 1, "#1", "v", "negative", "-5", ">= 0"});
+
+  // 1. HtmlReportGenerator::Render succeeds without throwing on non-UTF-8 baseline_label
+  //    and embeds metadata panel, Violations filter hook, lazy <details>, and debounced search.
+  const std::string html = HtmlReportGenerator::Render(r);
+  CHECK(html.find("id=\"metadata-section\"") != std::string::npos);
+  CHECK(html.find("metadata-card") != std::string::npos);
+  CHECK(html.find("exploration_boundary_note") != std::string::npos);
+  CHECK(html.find("violationsByRecord") != std::string::npos);
+  CHECK(html.find("rec.violations.length > 0") != std::string::npos);
+  CHECK(html.find("raw-details") != std::string::npos);
+  CHECK(html.find("populateDrawer") != std::string::npos);
+  CHECK(html.find("searchIndex") != std::string::npos);
+  CHECK(html.find("setTimeout") != std::string::npos);
+  CHECK(html.find("150") != std::string::npos);
+
+  // Embedded JSON escapes adversarial metadata safely and replaces non-UTF-8 cleanly
+  const std::string start_tag = "<script id=\"rd-data\" type=\"application/json\">";
+  const size_t pos = html.find(start_tag);
+  REQUIRE(pos != std::string::npos);
+  const size_t data_begin = pos + start_tag.size();
+  const size_t data_end = html.find("</script>", data_begin);
+  REQUIRE(data_end != std::string::npos);
+  const std::string embedded = html.substr(data_begin, data_end - data_begin);
+  CHECK(embedded.find('<') == std::string::npos);
+  const nlohmann::json parsed_embedded = nlohmann::json::parse(embedded, nullptr, false);
+  REQUIRE_FALSE(parsed_embedded.is_discarded());
+  CHECK(parsed_embedded["metadata"]["orderbook"]["exploration_boundary_note"] ==
+        "External-feedback isolation <script>alert(1)</script>");
+
+  // 2. WriteDiffReportJson tolerates non-UTF-8 strings cleanly via error_handler_t::replace
+  const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  const auto tmp_json = std::filesystem::temp_directory_path() /
+                        PathFromUtf8("rd_utf8_test_" + std::to_string(stamp) + ".json");
+  std::string err;
+  REQUIRE(WriteDiffReportJson(r, tmp_json, err));
+  std::error_code ec;
+  std::filesystem::remove(tmp_json, ec);
+
+  // 3. DiffReportFromJson accepts signed non-negative integers for first_divergent_chunk and kept_original_lines
+  nlohmann::json signed_doc = DiffReportToJson(r);
+  signed_doc["baseline_label"] = "clean_base.jsonl";
+  signed_doc["chunk_summary"] = nlohmann::json{
+      {"chunk_size", 10},
+      {"total_chunks", 2},
+      {"matching_chunks", 1},
+      {"first_divergent_chunk", int64_t{2}},
+      {"chunks", nlohmann::json::array()}};
+  signed_doc["reduction"] = nlohmann::json{
+      {"reproduced_original", true},
+      {"reduced_verified", true},
+      {"original_record_count", 5},
+      {"reduced_record_count", 2},
+      {"evaluations", 3},
+      {"reduced_output_path", "min.jsonl"},
+      {"kept_original_lines", nlohmann::json::array({int64_t{1}, int64_t{4}})}};
+  DiffReport parsed_signed;
+  REQUIRE(DiffReportFromJson(signed_doc, parsed_signed, err));
+  REQUIRE(parsed_signed.chunk_summary.has_value());
+  CHECK(parsed_signed.chunk_summary->first_divergent_chunk == 2);
+  REQUIRE(parsed_signed.reduction.has_value());
+  CHECK(parsed_signed.reduction->kept_original_lines == std::vector<uint64_t>{1, 4});
 }

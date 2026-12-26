@@ -1,21 +1,32 @@
 #include <catch_amalgamated.hpp>
 
 #include "replaydelta/adapters/orderbook/json_codecs.hpp"
+#include "replaydelta/adapters/orderbook/mcap_archive_reader.hpp"
 #include "replaydelta/adapters/orderbook/mcap_fixture_writer.hpp"
 #include "replaydelta/adapters/orderbook/orderbook_invariants.hpp"
 #include "replaydelta/adapters/orderbook/orderbook_runner.hpp"
+#include "replaydelta/adapters/orderbook/reference_adapter.hpp"
 #include "replaydelta/adapters/orderbook/verdict_engine.hpp"
 #include "replaydelta/core/util/utf8_path.hpp"
+#if REPLAYDELTA_HAS_RECOVERY
+#include "replaydelta/recovery/journal_store.hpp"
+#include "replaydelta/recovery/recovery_coordinator.hpp"
 #include "replaydelta/recovery/recovery_suite.hpp"
+#endif
+
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 
 using namespace replaydelta::adapters::orderbook;
 using namespace replaydelta::core;
+#if REPLAYDELTA_HAS_RECOVERY
 using namespace replaydelta::recovery;
+#endif
 
 namespace {
 
@@ -156,6 +167,7 @@ TEST_CASE("OrderBook reduction writes runnable reduced_case.json + reduced_input
   std::filesystem::remove_all(tmp, ec);
 }
 
+#if REPLAYDELTA_HAS_RECOVERY
 TEST_CASE("In-process SQLite WAL 100-buy recovery suite passes all durability and idempotency checks", "[orderbook_recovery]") {
   const auto tmp = make_temp_dir("recover");
   RecoverySuiteSummary suite;
@@ -182,6 +194,7 @@ TEST_CASE("In-process SQLite WAL 100-buy recovery suite passes all durability an
   std::error_code ec;
   std::filesystem::remove_all(tmp, ec);
 }
+#endif
 
 TEST_CASE("VerdictEngine emits consistent ASCII English recommendations and exploration boundary note", "[orderbook_recovery]") {
   CaseManifest manifest;
@@ -199,24 +212,15 @@ TEST_CASE("VerdictEngine emits consistent ASCII English recommendations and expl
   OrderBookInvariantsEvaluator evaluator;
   VerdictEngine engine;
 
-  // Rule exploration boundary note + recommendation
+  // Rule exploration boundary note + recommendation (also preserved by BridgeOrderBookReport!)
   const ReportModel explored = engine.Evaluate(manifest, baseline, candidate, evaluator);
   CHECK(is_clean_ascii(explored.recommended_next_experiment));
   CHECK(is_clean_ascii(explored.exploration_boundary_note));
   CHECK(explored.exploration_boundary_note.find("External-feedback isolation") != std::string::npos);
-
-  // SuspendedNonDeterministic branch
-  ExecutionRecord non_det_cand = candidate;
-  non_det_cand.repeatability_status = RepeatabilityStatus::Failed;
-  VerdictContext non_det_ctx;
-  RepeatabilityConflict conflict;
-  conflict.run_side = RunSide::Candidate;
-  conflict.field_name = "event_kind";
-  non_det_ctx.repeatability_conflicts.push_back(conflict);
-  const ReportModel non_det = engine.Evaluate(manifest, baseline, non_det_cand, evaluator, non_det_ctx);
-  CHECK(non_det.attribution_status == AttributionStatus::SuspendedNonDeterministic);
-  CHECK(is_clean_ascii(non_det.recommended_next_experiment));
-  CHECK(non_det.recommended_next_experiment.find("repeatability_conflicts") != std::string::npos);
+  const DiffReport bridged_explored = BridgeOrderBookReport(explored, "orderbook");
+  REQUIRE(bridged_explored.metadata.contains("orderbook"));
+  CHECK(bridged_explored.metadata["orderbook"].value("exploration_boundary_note", "").find(
+            "External-feedback isolation") != std::string::npos);
 
   // InputMismatchAndInsufficientEvidence branch: mismatch on observed slot 1 + missing end marker on slot 2
   ExecutionRecord mismatched_base;
@@ -285,3 +289,438 @@ TEST_CASE("VerdictEngine emits consistent ASCII English recommendations and expl
   std::error_code ec;
   std::filesystem::remove_all(tmp, ec);
 }
+
+TEST_CASE("Stage 2A P1: McapArchiveReader preserves order_id type errors and detects LogTimeOrder index drops", "[orderbook_recovery]") {
+  const auto tmp = make_temp_dir("mcap_p1");
+  std::string err;
+
+  // 1. Non-string order_id (integer 123) must preserve extract_strict_string error message (not "must not be empty").
+  {
+    const auto bad_type_mcap = tmp / "bad_order_id_type.mcap";
+    McapFixtureOptions opts;
+    const std::vector<McapFixtureMessage> msgs{
+        {1, 1000, 1000,
+         R"({"biz_seq":1,"cmd_type":"NewLimit","order_id":123,"side":"Buy","price_ticks":100,"qty_lots":10})"}};
+    REQUIRE(McapFixtureWriter::WriteRawMessages(bad_type_mcap, opts, msgs, err));
+
+    CaseManifest manifest;
+    manifest.resolved_input_path = bad_type_mcap;
+    manifest.input_channel = "rd/orders";
+    manifest.input_codec = InputCodec::RdOrderMcapV1;
+
+    McapArchiveReader reader;
+    const ArchiveReadResult res = reader.ReadCommands(manifest, ReadOrder::FileOrder);
+    CHECK_FALSE(res.mcap_read_ok);
+    CHECK(res.error_kind == ArchiveErrorKind::ValidationError);
+    CHECK(res.mcap_read_error.find("Missing or non-string field 'order_id'") != std::string::npos);
+    CHECK(res.mcap_read_error.find("must not be empty") == std::string::npos);
+  }
+
+  // 2. Empty string order_id "" explicitly reports "order_id must not be empty".
+  {
+    const auto empty_id_mcap = tmp / "empty_order_id.mcap";
+    McapFixtureOptions opts;
+    const std::vector<McapFixtureMessage> msgs{
+        {1, 1000, 1000,
+         R"({"biz_seq":1,"cmd_type":"NewLimit","order_id":"","side":"Buy","price_ticks":100,"qty_lots":10})"}};
+    REQUIRE(McapFixtureWriter::WriteRawMessages(empty_id_mcap, opts, msgs, err));
+
+    CaseManifest manifest;
+    manifest.resolved_input_path = empty_id_mcap;
+    manifest.input_channel = "rd/orders";
+    manifest.input_codec = InputCodec::RdOrderMcapV1;
+
+    McapArchiveReader reader;
+    const ArchiveReadResult res = reader.ReadCommands(manifest, ReadOrder::FileOrder);
+    CHECK_FALSE(res.mcap_read_ok);
+    CHECK(res.error_kind == ArchiveErrorKind::ValidationError);
+    CHECK(res.mcap_read_error.find("order_id must not be empty") != std::string::npos);
+  }
+
+  // 3. Corrupt MCAP MessageIndex omitting 1 of 2 messages in LogTimeOrder pass -> ContainerOrIndexError!
+  {
+    const auto drop_mcap = tmp / "logtime_index_drop.mcap";
+    McapFixtureOptions opts;
+    const std::vector<RdOrderFixtureRecord> recs{
+        {1, 1000, 1, CommandType::NewLimit, "A", OrderSide::Buy, 100, 10},
+        {2, 2000, 2, CommandType::NewLimit, "B", OrderSide::Buy, 100, 10}};
+    REQUIRE(McapFixtureWriter::WriteRdOrderMessages(drop_mcap, opts, recs, err));
+
+    // Read raw MCAP bytes and patch the MessageIndex record (opcode 0x07) records_byte_len from 32 -> 16
+    // so FileOrder still sees 2 messages while LogTimeOrder sees only 1 message.
+    std::vector<uint8_t> bytes;
+    {
+      std::ifstream ifs(drop_mcap, std::ios::binary);
+      REQUIRE(ifs.good());
+      bytes.assign(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>());
+    }
+    REQUIRE(bytes.size() > 16);
+
+    auto read_u64 = [&](size_t off) -> uint64_t {
+      uint64_t v = 0;
+      for (size_t k = 0; k < 8; ++k) v |= (static_cast<uint64_t>(bytes[off + k]) << (8 * k));
+      return v;
+    };
+    auto read_u32 = [&](size_t off) -> uint32_t {
+      uint32_t v = 0;
+      for (size_t k = 0; k < 4; ++k) v |= (static_cast<uint32_t>(bytes[off + k]) << (8 * k));
+      return v;
+    };
+    auto write_u32 = [&](size_t off, uint32_t v) {
+      for (size_t k = 0; k < 4; ++k) bytes[off + k] = static_cast<uint8_t>((v >> (8 * k)) & 0xFFu);
+    };
+
+    // Walk MCAP records after 8-byte magic header to find opcode 0x07 (MessageIndex) with records_len == 32.
+    bool patched = false;
+    size_t pos = 8;
+    while (pos + 9 <= bytes.size() - 8) {
+      const uint8_t opcode = bytes[pos];
+      const uint64_t rec_len = read_u64(pos + 1);
+      const size_t body = pos + 9;
+      if (body + rec_len > bytes.size()) break;
+      if (opcode == 0x07 && rec_len >= 6) {
+        const uint32_t records_byte_len = read_u32(body + 2);
+        if (records_byte_len == 32) {
+          write_u32(body + 2, 16);
+          patched = true;
+          break;
+        }
+      }
+      pos = body + static_cast<size_t>(rec_len);
+    }
+    REQUIRE(patched);
+
+    {
+      std::ofstream ofs(drop_mcap, std::ios::binary | std::ios::trunc);
+      REQUIRE(ofs.good());
+      ofs.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    }
+
+    CaseManifest manifest;
+    manifest.resolved_input_path = drop_mcap;
+    manifest.input_channel = "rd/orders";
+    manifest.input_codec = InputCodec::RdOrderMcapV1;
+
+    McapArchiveReader reader;
+    const ArchiveReadResult file_res = reader.ReadCommands(manifest, ReadOrder::FileOrder);
+    REQUIRE(file_res.mcap_read_ok);
+    REQUIRE(file_res.commands.size() == 2);
+
+    const ArchiveReadResult lt_res = reader.ReadCommands(manifest, ReadOrder::LogTimeOrder);
+    CHECK_FALSE(lt_res.mcap_read_ok);
+    CHECK(lt_res.error_kind == ArchiveErrorKind::ContainerOrIndexError);
+    CHECK(lt_res.mcap_read_error.find("MCAP index inconsistency") != std::string::npos);
+  }
+
+  std::error_code ec;
+  std::filesystem::remove_all(tmp, ec);
+}
+
+TEST_CASE("Stage 2B coverage: RestoreFullSnapshot validation, OrderBook invariants, and BridgeOrderBookReport missing_baseline", "[orderbook_recovery]") {
+  // 1. ReferenceBookAdapter::RestoreFullSnapshot rejects tampered cancelled/conservation invariants
+  {
+    ReferenceBookAdapter adapter;
+    OrderCommand buy;
+    buy.input_pos = 1;
+    buy.biz_seq = 1;
+    buy.cmd_type = CommandType::NewLimit;
+    buy.order_id = "O1";
+    buy.side = OrderSide::Buy;
+    buy.price_ticks = 100;
+    buy.qty_lots = 10;
+    adapter.ApplyCommand(buy, RunSide::Baseline);
+
+    const std::string valid_snap = adapter.CaptureFullSnapshot(1);
+    const nlohmann::json base_doc = nlohmann::json::parse(valid_snap);
+    uint64_t restored_seq = 0;
+    std::string err;
+
+    // 1a. cancelled=true with cancelled_qty=0 must fail
+    {
+      nlohmann::json bad = base_doc;
+      bad["orders"][0]["cancelled"] = true;
+      bad["orders"][0]["cancelled_qty"] = 0;
+      ReferenceBookAdapter target;
+      CHECK_FALSE(target.RestoreFullSnapshot(bad.dump(), restored_seq, err));
+      CHECK(err.find("cancelled") != std::string::npos);
+    }
+
+    // 1b. cancelled=false with cancelled_qty>0 must fail
+    {
+      nlohmann::json bad = base_doc;
+      bad["orders"][0]["cancelled"] = false;
+      bad["orders"][0]["cancelled_qty"] = 2;
+      ReferenceBookAdapter target;
+      CHECK_FALSE(target.RestoreFullSnapshot(bad.dump(), restored_seq, err));
+      CHECK(err.find("cancelled") != std::string::npos);
+    }
+
+    // 1c. Conservation mismatch (cancelled=true => active=0, filled(3) + active(0) + cancelled(4) != initial(10)) must fail
+    {
+      nlohmann::json bad = base_doc;
+      bad["orders"][0]["cancelled"] = true;
+      bad["orders"][0]["filled_qty"] = 3;
+      bad["orders"][0]["cancelled_qty"] = 4;
+      bad["bids"] = nlohmann::json::array();
+      ReferenceBookAdapter target;
+      CHECK_FALSE(target.RestoreFullSnapshot(bad.dump(), restored_seq, err));
+      CHECK(err.find("conservation") != std::string::npos);
+    }
+  }
+
+  // 2. OrderBookInvariantsEvaluator detects PriceRuleViolation (non-crossing trade) and CancelCompletenessViolation
+  {
+    ExecutionRecord rec;
+    rec.effective_config.rule_version = "price_time_fifo_v1";
+    rec.has_clean_eof_summary = true;
+
+    OrderCommand c1;
+    c1.input_pos = 1;
+    c1.biz_seq = 1;
+    c1.cmd_type = CommandType::NewLimit;
+    c1.order_id = "M1";
+    c1.side = OrderSide::Sell;
+    c1.price_ticks = 110;
+    c1.qty_lots = 10;
+
+    OrderCommand c2;
+    c2.input_pos = 2;
+    c2.biz_seq = 2;
+    c2.cmd_type = CommandType::NewLimit;
+    c2.order_id = "T1";
+    c2.side = OrderSide::Buy;
+    c2.price_ticks = 100; // Does NOT cross Sell@110!
+    c2.qty_lots = 5;
+
+    OrderCommand c3;
+    c3.input_pos = 3;
+    c3.biz_seq = 3;
+    c3.cmd_type = CommandType::Cancel;
+    c3.order_id = "M1";
+
+    rec.actual_consumed_sequence = {c1, c2, c3};
+    rec.end_markers = {
+        CommandEndMarker{1, 1, CommandEndStatus::Completed, 1, "ok"},
+        CommandEndMarker{2, 2, CommandEndStatus::Completed, 2, "ok"},
+        CommandEndMarker{3, 3, CommandEndStatus::Completed, 0, "ok"}, // Completed Cancel with 0 OrderCancelled events!
+    };
+
+    TraceEvent ev1;
+    ev1.run_side = RunSide::Candidate;
+    ev1.input_pos = 1;
+    ev1.biz_seq = 1;
+    ev1.output_ordinal = 1;
+    ev1.event_kind = TraceEventKind::OrderAccepted;
+    ev1.subject_order_id = "M1";
+    ev1.price_ticks = 110;
+    ev1.qty_lots = 10;
+
+    TraceEvent ev2;
+    ev2.run_side = RunSide::Candidate;
+    ev2.input_pos = 2;
+    ev2.biz_seq = 2;
+    ev2.output_ordinal = 1;
+    ev2.event_kind = TraceEventKind::OrderAccepted;
+    ev2.subject_order_id = "T1";
+    ev2.price_ticks = 100;
+    ev2.qty_lots = 5;
+
+    TraceEvent ev3;
+    ev3.run_side = RunSide::Candidate;
+    ev3.input_pos = 2;
+    ev3.biz_seq = 2;
+    ev3.output_ordinal = 2;
+    ev3.event_kind = TraceEventKind::Trade;
+    ev3.subject_order_id = "T1";
+    ev3.counterparty_order_id = "M1";
+    ev3.price_ticks = 110;
+    ev3.qty_lots = 5;
+
+    rec.events = {ev1, ev2, ev3};
+
+    OrderBookInvariantsEvaluator evaluator;
+    const auto eval = evaluator.Evaluate(rec, {});
+    bool saw_price_violation = false;
+    bool saw_cancel_violation = false;
+    for (const auto& v : eval.violations) {
+      if (v.kind == InvariantViolationKind::PriceRuleViolation) saw_price_violation = true;
+      if (v.kind == InvariantViolationKind::CancelCompletenessViolation) saw_cancel_violation = true;
+    }
+    CHECK(saw_price_violation);
+    CHECK(saw_cancel_violation);
+  }
+
+  // 3. BridgeOrderBookReport maps baseline-incomplete/unknown slot to "missing_baseline" (not "missing_candidate")
+  {
+    ReportModel ob;
+    ob.case_id = "base_trunc_slot";
+    ob.attribution_status = AttributionStatus::InsufficientEvidence;
+    AlignedSlot slot;
+    slot.input_pos = 1;
+    slot.slot_status = SlotStatus::IncompleteOrUnknown;
+    slot.baseline_cmd = std::nullopt;
+    OrderCommand cand_cmd;
+    cand_cmd.input_pos = 1;
+    cand_cmd.biz_seq = 1;
+    cand_cmd.order_id = "C1";
+    slot.candidate_cmd = cand_cmd;
+    slot.candidate_end_marker = CommandEndMarker{1, 1, CommandEndStatus::Completed, 0, "ok"};
+    ob.aligned_slots.push_back(slot);
+
+    const DiffReport bridged = BridgeOrderBookReport(ob, "orderbook");
+    REQUIRE(bridged.records.size() == 1);
+    CHECK(bridged.records[0].status == "missing_baseline");
+  }
+}
+
+#if REPLAYDELTA_HAS_RECOVERY
+TEST_CASE("Stage 2B coverage: JournalStore null guard and RecoveryCoordinator fencing/corruption checks", "[orderbook_recovery]") {
+  const auto tmp = make_temp_dir("rec_hardening");
+  std::string err;
+
+  // 1. Unopened JournalStore fails cleanly with "JournalStore is not open" on every method
+  {
+    JournalStore js;
+    RecoveryMeta meta;
+    std::optional<CommittedJournalEvent> ev;
+    std::vector<CommittedJournalEvent> events;
+    std::string integrity;
+    CHECK_FALSE(js.LoadMeta(meta, err));
+    CHECK(err.find("not open") != std::string::npos);
+    CHECK_FALSE(js.BeginImmediate(err));
+    CHECK(err.find("not open") != std::string::npos);
+    CHECK_FALSE(js.FindEventByRequestKey("k", ev, err));
+    CHECK(err.find("not open") != std::string::npos);
+    CHECK_FALSE(js.LoadAllEvents(events, err));
+    CHECK(err.find("not open") != std::string::npos);
+    CHECK_FALSE(js.IntegrityCheck(integrity, err));
+    CHECK(err.find("not open") != std::string::npos);
+  }
+
+  // 2. RecoveryCoordinator pre-open guards and fenced-state rejection (including ExportCommittedToMcap)
+  {
+    RecoveryCoordinator coord;
+    OrderCommand cmd;
+    cmd.input_pos = 1;
+    cmd.biz_seq = 1;
+    cmd.cmd_type = CommandType::NewLimit;
+    cmd.order_id = "O1";
+    cmd.side = OrderSide::Buy;
+    cmd.price_ticks = 100;
+    cmd.qty_lots = 10;
+
+    uint64_t cp_seq = 0;
+    CHECK_FALSE(coord.TakeCheckpoint(cp_seq, err));
+    CHECK(coord.SubmitCommand("req-0", cmd).status == SubmitStatus::StoreError);
+    CHECK_FALSE(coord.ExportCommittedToMcap(tmp / "unopened.mcap", "rd/orders", err));
+
+    // Open & recover cleanly, then trigger commit failure to fence the coordinator
+    const auto db_fence = tmp / "fence.db";
+    RecoverySummary sum;
+    REQUIRE(coord.OpenAndRecover(db_fence, sum, err));
+    CHECK_FALSE(coord.IsFenced());
+
+    SubmitHooks fail_hook;
+    fail_hook.force_commit_failure = true;
+    const SubmitOutcome failed = coord.SubmitCommand("req-fail", cmd, RunSide::Baseline, fail_hook);
+    CHECK(failed.status == SubmitStatus::CommitFailedRetryable);
+    CHECK(coord.IsFenced());
+
+    // While fenced, SubmitCommand, TakeCheckpoint, and ExportCommittedToMcap MUST all fail cleanly
+    CHECK(coord.SubmitCommand("req-after", cmd).status == SubmitStatus::FencedRecoveryRequired);
+    CHECK_FALSE(coord.TakeCheckpoint(cp_seq, err));
+    CHECK_FALSE(coord.ExportCommittedToMcap(tmp / "fenced.mcap", "rd/orders", err));
+    CHECK(err.find("fenced") != std::string::npos);
+
+    // Explicit RecoverFromStore clears fencing cleanly
+    REQUIRE(coord.RecoverFromStore(sum, err));
+    CHECK_FALSE(coord.IsFenced());
+  }
+
+  // 3. Corrupt checkpoint state_sha256 fails OpenAndRecover cleanly
+  {
+    const auto db_sha = tmp / "bad_sha.db";
+    {
+      JournalStore js;
+      REQUIRE(js.Open(db_sha, err));
+      REQUIRE(js.BeginImmediate(err));
+      StoredCheckpoint cp;
+      cp.checkpoint_seq = 1;
+      cp.schema_version = std::string(kOrderBookSnapshotSchemaVersion);
+      cp.rule_version = "price_time_fifo_v1";
+      cp.engine_version = "reference_book_v2";
+      cp.state_blob = "{}";
+      cp.state_sha256 = std::string(64, '0'); // Wrong digest!
+      REQUIRE(js.SaveCheckpointAndAdvanceMeta(cp, err));
+      REQUIRE(js.Commit(err));
+    }
+    RecoveryCoordinator coord;
+    RecoverySummary sum;
+    CHECK_FALSE(coord.OpenAndRecover(db_sha, sum, err));
+    CHECK(err.find("SnapshotCorrupted") != std::string::npos);
+  }
+
+  // 4. Incompatible checkpoint schema_version fails OpenAndRecover cleanly
+  {
+    const auto db_schema = tmp / "bad_schema.db";
+    {
+      JournalStore js;
+      REQUIRE(js.Open(db_schema, err));
+      REQUIRE(js.BeginImmediate(err));
+      StoredCheckpoint cp;
+      cp.checkpoint_seq = 1;
+      cp.schema_version = "rd.snapshot.v999";
+      cp.rule_version = "price_time_fifo_v1";
+      cp.engine_version = "reference_book_v2";
+      cp.state_blob = "{}";
+      cp.state_sha256 = std::string(64, 'a');
+      REQUIRE(js.SaveCheckpointAndAdvanceMeta(cp, err));
+      REQUIRE(js.Commit(err));
+    }
+    RecoveryCoordinator coord;
+    RecoverySummary sum;
+    CHECK_FALSE(coord.OpenAndRecover(db_schema, sum, err));
+    CHECK(err.find("SnapshotIncompatible") != std::string::npos);
+  }
+
+  // 5. WAL sequence gap (seq 1 -> seq 3) fails OpenAndRecover cleanly
+  {
+    const auto db_gap = tmp / "wal_gap.db";
+    {
+      RecoveryCoordinator seed;
+      RecoverySummary sum;
+      REQUIRE(seed.OpenAndRecover(db_gap, sum, err));
+      OrderCommand c1;
+      c1.input_pos = 1;
+      c1.biz_seq = 1;
+      c1.cmd_type = CommandType::NewLimit;
+      c1.order_id = "G1";
+      c1.side = OrderSide::Buy;
+      c1.price_ticks = 100;
+      c1.qty_lots = 5;
+      REQUIRE(seed.SubmitCommand("gap-1", c1).status == SubmitStatus::Committed);
+    }
+    {
+      JournalStore js;
+      REQUIRE(js.Open(db_gap, err));
+      std::vector<CommittedJournalEvent> existing;
+      REQUIRE(js.LoadAllEvents(existing, err));
+      REQUIRE(existing.size() == 1);
+
+      CommittedJournalEvent gap_ev = existing[0];
+      gap_ev.seq = 3; // Skip seq 2!
+      gap_ev.request_key = "gap-3";
+      REQUIRE(js.BeginImmediate(err));
+      REQUIRE(js.InsertEventAndAdvanceMeta(gap_ev, err));
+      REQUIRE(js.Commit(err));
+    }
+    RecoveryCoordinator coord;
+    RecoverySummary sum;
+    CHECK_FALSE(coord.OpenAndRecover(db_gap, sum, err));
+    CHECK(err.find("sequence gap") != std::string::npos);
+  }
+
+  std::error_code ec;
+  std::filesystem::remove_all(tmp, ec);
+}
+#endif

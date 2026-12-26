@@ -12,73 +12,77 @@ target_include_directories(replaydelta_nlohmann_json SYSTEM INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
 )
 
-add_library(replaydelta_mcap_headers INTERFACE)
-target_include_directories(replaydelta_mcap_headers SYSTEM INTERFACE
-  "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
-)
+if(REPLAYDELTA_ENABLE_ORDERBOOK)
+  add_library(replaydelta_mcap_headers INTERFACE)
+  target_include_directories(replaydelta_mcap_headers SYSTEM INTERFACE
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
+  )
 
-add_library(liquibook_simple STATIC
-  "${CMAKE_CURRENT_SOURCE_DIR}/third_party/liquibook/simple/simple_order.cpp"
-)
-target_include_directories(liquibook_simple SYSTEM PUBLIC
-  "${CMAKE_CURRENT_SOURCE_DIR}/third_party/liquibook"
-)
-target_compile_features(liquibook_simple PUBLIC cxx_std_20)
-if(MSVC)
-  target_compile_options(liquibook_simple PRIVATE /w /utf-8 /Zc:__cplusplus /EHsc)
-else()
-  target_compile_options(liquibook_simple PRIVATE -w)
+  add_library(liquibook_simple STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/liquibook/simple/simple_order.cpp"
+  )
+  target_include_directories(liquibook_simple SYSTEM PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/liquibook"
+  )
+  target_compile_features(liquibook_simple PUBLIC cxx_std_20)
+  if(MSVC)
+    target_compile_options(liquibook_simple PRIVATE /w /utf-8 /Zc:__cplusplus /EHsc)
+  else()
+    target_compile_options(liquibook_simple PRIVATE -w)
+  endif()
 endif()
 
 # ---------------------------------------------------------------------------
-# 2. SQLite3 (system package, local cache, or FetchContent amalgamation 3.50.4)
+# 2. SQLite3 (only when REPLAYDELTA_ENABLE_RECOVERY=ON)
 # ---------------------------------------------------------------------------
-if(REPLAYDELTA_USE_SYSTEM_SQLITE)
-  find_package(SQLite3 REQUIRED)
-  add_library(replaydelta_sqlite3 INTERFACE)
-  target_link_libraries(replaydelta_sqlite3 INTERFACE SQLite::SQLite3)
-else()
-  set(_rd_sqlite_dir "")
-  if(EXISTS "${REPLAYDELTA_LOCAL_DEPS_DIR}/sqlite3/sqlite3.c" AND
-     EXISTS "${REPLAYDELTA_LOCAL_DEPS_DIR}/sqlite3/sqlite3.h")
-    set(_rd_sqlite_dir "${REPLAYDELTA_LOCAL_DEPS_DIR}/sqlite3")
-    message(STATUS "ReplayDelta: using local SQLite3 amalgamation at ${_rd_sqlite_dir}")
+if(REPLAYDELTA_ENABLE_RECOVERY)
+  if(REPLAYDELTA_USE_SYSTEM_SQLITE)
+    find_package(SQLite3 REQUIRED)
+    add_library(replaydelta_sqlite3 INTERFACE)
+    target_link_libraries(replaydelta_sqlite3 INTERFACE SQLite::SQLite3)
   else()
-    message(STATUS "ReplayDelta: fetching SQLite3 amalgamation 3.50.4 via FetchContent")
-    FetchContent_Declare(
-      sqlite3_amalgamation_src
-      URL "https://www.sqlite.org/2025/sqlite-amalgamation-3500400.zip"
-      URL_HASH "SHA256=1d3049dd0f830a025a53105fc79fd2ab9431aea99e137809d064d8ee8356b032"
-      DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    set(_rd_sqlite_dir "")
+    if(EXISTS "${REPLAYDELTA_LOCAL_DEPS_DIR}/sqlite3/sqlite3.c" AND
+       EXISTS "${REPLAYDELTA_LOCAL_DEPS_DIR}/sqlite3/sqlite3.h")
+      set(_rd_sqlite_dir "${REPLAYDELTA_LOCAL_DEPS_DIR}/sqlite3")
+      message(STATUS "ReplayDelta: using local SQLite3 amalgamation at ${_rd_sqlite_dir}")
+    else()
+      message(STATUS "ReplayDelta: fetching SQLite3 amalgamation 3.50.4 via FetchContent")
+      FetchContent_Declare(
+        sqlite3_amalgamation_src
+        URL "https://www.sqlite.org/2025/sqlite-amalgamation-3500400.zip"
+        URL_HASH "SHA256=1d3049dd0f830a025a53105fc79fd2ab9431aea99e137809d064d8ee8356b032"
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+      )
+      FetchContent_MakeAvailable(sqlite3_amalgamation_src)
+      set(_rd_sqlite_dir "${sqlite3_amalgamation_src_SOURCE_DIR}")
+    endif()
+
+    add_library(sqlite3_amalgamation STATIC
+      "${_rd_sqlite_dir}/sqlite3.c"
     )
-    FetchContent_MakeAvailable(sqlite3_amalgamation_src)
-    set(_rd_sqlite_dir "${sqlite3_amalgamation_src_SOURCE_DIR}")
-  endif()
+    target_include_directories(sqlite3_amalgamation SYSTEM PUBLIC
+      "${_rd_sqlite_dir}"
+    )
+    target_link_libraries(sqlite3_amalgamation PUBLIC
+      Threads::Threads
+      ${CMAKE_DL_LIBS}
+    )
+    target_compile_definitions(sqlite3_amalgamation PRIVATE
+      SQLITE_THREADSAFE=1
+      SQLITE_DEFAULT_WAL_SYNCHRONOUS=2
+    )
+    if(MSVC)
+      target_compile_options(sqlite3_amalgamation PRIVATE /w /utf-8)
+    else()
+      target_compile_options(sqlite3_amalgamation PRIVATE -w)
+    endif()
+    if(REPLAYDELTA_ENABLE_SANITIZERS)
+      target_compile_options(sqlite3_amalgamation PRIVATE -fsanitize=address -fno-omit-frame-pointer)
+    endif()
 
-  add_library(sqlite3_amalgamation STATIC
-    "${_rd_sqlite_dir}/sqlite3.c"
-  )
-  target_include_directories(sqlite3_amalgamation SYSTEM PUBLIC
-    "${_rd_sqlite_dir}"
-  )
-  target_link_libraries(sqlite3_amalgamation PUBLIC
-    Threads::Threads
-    ${CMAKE_DL_LIBS}
-  )
-  target_compile_definitions(sqlite3_amalgamation PRIVATE
-    SQLITE_THREADSAFE=1
-    SQLITE_DEFAULT_WAL_SYNCHRONOUS=2
-  )
-  if(MSVC)
-    target_compile_options(sqlite3_amalgamation PRIVATE /w /utf-8)
-  else()
-    target_compile_options(sqlite3_amalgamation PRIVATE -w)
+    add_library(replaydelta_sqlite3 ALIAS sqlite3_amalgamation)
   endif()
-  if(REPLAYDELTA_ENABLE_SANITIZERS)
-    target_compile_options(sqlite3_amalgamation PRIVATE -fsanitize=address -fno-omit-frame-pointer)
-  endif()
-
-  add_library(replaydelta_sqlite3 ALIAS sqlite3_amalgamation)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -142,6 +146,6 @@ if(BUILD_TESTING)
   endif()
 endif()
 
-if(REPLAYDELTA_ENABLE_SANITIZERS)
+if(REPLAYDELTA_ENABLE_SANITIZERS AND REPLAYDELTA_ENABLE_ORDERBOOK)
   target_compile_options(liquibook_simple PRIVATE -fsanitize=address -fno-omit-frame-pointer)
 endif()

@@ -11,7 +11,7 @@ namespace {
 
 constexpr size_t kMaxDecimalDigits = 1024;
 constexpr size_t kMaxDecimalScale = 1024;
-constexpr uint64_t kMaxExponentMag = 512;
+constexpr uint64_t kMaxExponentMag = 1024;
 
 int compare_uint_digits(const std::string& a, const std::string& b) noexcept {
   if (a.size() != b.size()) {
@@ -360,6 +360,10 @@ bool BigDecimal::IsWithinTolerance(const BigDecimal& a,
                                    const BigDecimal& b,
                                    const std::optional<BigDecimal>& abs_tol,
                                    const std::optional<BigDecimal>& rel_tol) {
+  if ((abs_tol.has_value() && abs_tol->IsNegative()) ||
+      (rel_tol.has_value() && rel_tol->IsNegative())) {
+    return false;
+  }
   const BigDecimal diff = AbsDiff(a, b);
   if (diff.IsZero()) {
     return true;
@@ -381,50 +385,6 @@ bool BigDecimal::IsWithinTolerance(const BigDecimal& a,
     }
   }
   return Compare(diff, limit) <= 0;
-}
-
-std::optional<std::string> DecimalNormalize(std::string_view text) {
-  const auto parsed = BigDecimal::Parse(text);
-  if (!parsed.has_value()) {
-    return std::nullopt;
-  }
-  return parsed->ToString();
-}
-
-std::optional<int> DecimalCompare(std::string_view a, std::string_view b) {
-  const auto pa = BigDecimal::Parse(a);
-  const auto pb = BigDecimal::Parse(b);
-  if (!pa.has_value() || !pb.has_value()) {
-    return std::nullopt;
-  }
-  return BigDecimal::Compare(*pa, *pb);
-}
-
-std::optional<std::string> DecimalAdd(std::string_view a, std::string_view b) {
-  const auto pa = BigDecimal::Parse(a);
-  const auto pb = BigDecimal::Parse(b);
-  if (!pa.has_value() || !pb.has_value()) {
-    return std::nullopt;
-  }
-  return BigDecimal::Add(*pa, *pb).ToString();
-}
-
-std::optional<std::string> DecimalSubtract(std::string_view a, std::string_view b) {
-  const auto pa = BigDecimal::Parse(a);
-  const auto pb = BigDecimal::Parse(b);
-  if (!pa.has_value() || !pb.has_value()) {
-    return std::nullopt;
-  }
-  return BigDecimal::Subtract(*pa, *pb).ToString();
-}
-
-std::optional<std::string> DecimalAbsDiff(std::string_view a, std::string_view b) {
-  const auto pa = BigDecimal::Parse(a);
-  const auto pb = BigDecimal::Parse(b);
-  if (!pa.has_value() || !pb.has_value()) {
-    return std::nullopt;
-  }
-  return BigDecimal::AbsDiff(*pa, *pb).ToString();
 }
 
 } // namespace replaydelta::core

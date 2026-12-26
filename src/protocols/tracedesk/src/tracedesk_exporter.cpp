@@ -19,14 +19,6 @@ using namespace replaydelta::core;
 
 constexpr uint64_t kMaxJsSafeInt = 9007199254740991ULL;
 
-bool is_lower_hex_sha256(std::string_view s) noexcept {
-  if (s.size() != 64) return false;
-  for (char c : s) {
-    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
-  }
-  return true;
-}
-
 std::string sanitize_run_id(std::string_view raw,
                             std::string_view suffix,
                             std::string_view fallback) {
@@ -54,13 +46,6 @@ std::string sanitize_run_id(std::string_view raw,
   return out;
 }
 
-std::string ensure_sha256(const std::string& candidate_sha, const std::string& seed) {
-  if (is_lower_hex_sha256(candidate_sha)) {
-    return candidate_sha;
-  }
-  return sha256_hex(seed);
-}
-
 bool validate_tracedesk_run(const nlohmann::json& r, std::string& error) {
   if (!r.is_object()) {
     error = "TraceDesk run entry must be a JSON object";
@@ -72,7 +57,7 @@ bool validate_tracedesk_run(const nlohmann::json& r, std::string& error) {
     return false;
   }
   if (!r.contains("loaded") || !r["loaded"].is_string() ||
-      !is_lower_hex_sha256(r["loaded"].get<std::string>())) {
+      !IsLowerHexSha256(r["loaded"].get<std::string>())) {
     error = "TraceDesk run missing valid 64-hex lowercase loaded SHA-256";
     return false;
   }
@@ -168,25 +153,67 @@ bool TraceDeskExporter::Export(const DiffReport& report,
   const std::string base_cmd = report.baseline_command.empty() ? ("replaydelta " + mode + " baseline") : report.baseline_command;
   const std::string cand_cmd = report.candidate_command.empty() ? ("replaydelta " + mode + " candidate") : report.candidate_command;
 
-  const bool base_complete =
-      report.baseline_has_end_marker ||
-      (report.verdict != Verdict::NotComparable && report.verdict != Verdict::Error);
-  const bool cand_complete =
-      report.candidate_has_end_marker ||
-      (report.verdict != Verdict::NotComparable && report.verdict != Verdict::Error);
+  if (!IsLowerHexSha256(report.baseline_sha256)) {
+    error = "TraceDesk export requires a valid 64-hex lowercase baseline_sha256 digest (got '" +
+            report.baseline_sha256 + "')";
+    return false;
+  }
+  if (!IsLowerHexSha256(report.candidate_sha256)) {
+    error = "TraceDesk export requires a valid 64-hex lowercase candidate_sha256 digest (got '" +
+            report.candidate_sha256 + "')";
+    return false;
+  }
 
-  nlohmann::json first_step = nullptr;
-  if (report.first_output_diff.has_value()) {
-    first_step = std::min<uint64_t>(report.first_output_diff->record_index, kMaxJsSafeInt);
+  const bool comparable_ok =
+      (report.verdict != Verdict::NotComparable && report.verdict != Verdict::Error);
+  const bool base_stream_ok =
+      report.baseline_stream_complete.value_or(report.baseline_has_end_marker);
+  const bool cand_stream_ok =
+      report.candidate_stream_complete.value_or(report.candidate_has_end_marker);
+  const bool base_complete = base_stream_ok && comparable_ok;
+  const bool cand_complete = cand_stream_ok && comparable_ok;
+  const bool manifest_closed = base_complete && cand_complete;
+
+  std::optional<uint64_t> first_base_viol_step;
+  std::optional<uint64_t> first_cand_viol_step;
+  for (const auto& v : report.violations) {
+    if (v.side == "baseline" && !first_base_viol_step.has_value()) {
+      first_base_viol_step = std::min<uint64_t>(v.record_index, kMaxJsSafeInt);
+    } else if (v.side == "candidate" && !first_cand_viol_step.has_value()) {
+      first_cand_viol_step = std::min<uint64_t>(v.record_index, kMaxJsSafeInt);
+    }
+  }
+
+  nlohmann::json base_step = nullptr;
+  if (first_base_viol_step.has_value()) {
+    base_step = *first_base_viol_step;
+  }
+
+  nlohmann::json cand_step = nullptr;
+  if (report.verdict == Verdict::RuleViolation) {
+    if (first_cand_viol_step.has_value()) {
+      cand_step = *first_cand_viol_step;
+    } else if (report.first_output_diff.has_value()) {
+      cand_step = std::min<uint64_t>(report.first_output_diff->record_index, kMaxJsSafeInt);
+    }
+  } else if (report.first_output_diff.has_value()) {
+    cand_step = std::min<uint64_t>(report.first_output_diff->record_index, kMaxJsSafeInt);
   } else if (report.first_input_diff.has_value()) {
-    first_step = std::min<uint64_t>(report.first_input_diff->record_index, kMaxJsSafeInt);
-  } else if (!report.violations.empty()) {
-    first_step = std::min<uint64_t>(report.violations.front().record_index, kMaxJsSafeInt);
+    cand_step = std::min<uint64_t>(report.first_input_diff->record_index, kMaxJsSafeInt);
+  } else if (first_cand_viol_step.has_value()) {
+    cand_step = *first_cand_viol_step;
+  } else if (report.verdict == Verdict::Diff) {
+    for (const auto& rec : report.records) {
+      if (rec.status == "missing_candidate" || rec.status == "missing_baseline") {
+        cand_step = std::min<uint64_t>(rec.record_index, kMaxJsSafeInt);
+        break;
+      }
+    }
   }
 
   const nlohmann::json base_run{
       {"id", base_id},
-      {"loaded", ensure_sha256(report.baseline_sha256, base_id + ":" + base_input)},
+      {"loaded", report.baseline_sha256},
       {"rule", rule_name},
       {"input", base_input},
       {"clock", clock_desc},
@@ -194,11 +221,11 @@ bool TraceDeskExporter::Export(const DiffReport& report,
       {"kind", mode},
       {"complete", base_complete},
       {"issued", std::min<uint64_t>(report.baseline_record_count, kMaxJsSafeInt)},
-      {"step", nullptr}};
+      {"step", base_step}};
 
   const nlohmann::json cand_run{
       {"id", cand_id},
-      {"loaded", ensure_sha256(report.candidate_sha256, cand_id + ":" + cand_input)},
+      {"loaded", report.candidate_sha256},
       {"rule", cand_rule},
       {"input", cand_input},
       {"clock", clock_desc},
@@ -206,7 +233,7 @@ bool TraceDeskExporter::Export(const DiffReport& report,
       {"kind", mode},
       {"complete", cand_complete},
       {"issued", std::min<uint64_t>(report.candidate_record_count, kMaxJsSafeInt)},
-      {"step", first_step}};
+      {"step", cand_step}};
 
   if (!validate_tracedesk_run(base_run, error) || !validate_tracedesk_run(cand_run, error)) {
     return false;
@@ -214,7 +241,7 @@ bool TraceDeskExporter::Export(const DiffReport& report,
 
   const nlohmann::json runs_manifest{
       {"schema", 1},
-      {"closed", true},
+      {"closed", manifest_closed},
       {"runs", nlohmann::json::array({base_run, cand_run})}};
 
   out_result.runs_json_path = out_dir / "Genesis" / "runs.json";

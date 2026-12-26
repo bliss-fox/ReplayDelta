@@ -54,7 +54,8 @@ std::string escape_html_text(std::string_view text) {
 } // namespace
 
 std::string HtmlReportGenerator::Render(const DiffReport& report) {
-  const std::string embedded_json = escape_json_for_script_tag(DiffReportToJson(report).dump());
+  const std::string embedded_json = escape_json_for_script_tag(
+      DiffReportToJson(report).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
   const std::string title_suffix = report.case_id.empty() ? report.mode : report.case_id;
   const std::string safe_title = escape_html_text(
       "ReplayDelta Report - " + std::string(to_string(report.verdict)) +
@@ -175,10 +176,32 @@ th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: upp
 .val-c { color: #fdba74; }
 .val-d { color: #fca5a5; font-weight: 600; }
 .drawer {
-  display: none; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border);
+  margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border);
+  display: grid; grid-template-columns: 1fr 1fr; gap: 10px;
 }
-.drawer.open { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-@media (max-width: 820px) { .drawer.open { grid-template-columns: 1fr; } }
+@media (max-width: 820px) { .drawer { grid-template-columns: 1fr; } }
+details.raw-details { margin-top: 6px; }
+details.raw-details > summary {
+  display: inline-block; list-style: none; cursor: pointer;
+  background: var(--surface); color: var(--text); border: 1px solid var(--border);
+  border-radius: 6px; padding: 3px 8px; font-size: 11px; user-select: none;
+}
+details.raw-details > summary::-webkit-details-marker { display: none; }
+details.raw-details > summary:hover { border-color: var(--accent); background: #26354d; }
+.meta-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px; padding: 14px;
+}
+.meta-item {
+  background: var(--surface2); border: 1px solid var(--border); border-radius: 8px;
+  padding: 9px 11px;
+}
+.meta-item .k { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.meta-item .v { font-family: var(--mono); font-size: 12.5px; margin-top: 3px; word-break: break-word; }
+.meta-note {
+  margin: 0 14px 14px; padding: 10px 12px; border-radius: 8px; font-size: 12.5px;
+  background: rgba(56,189,248,.08); border: 1px solid rgba(56,189,248,.35);
+}
 pre {
   margin: 0; padding: 10px; background: #0b1220; border: 1px solid var(--border);
   border-radius: 6px; font-family: var(--mono); font-size: 11.5px; overflow-x: auto;
@@ -216,6 +239,11 @@ pre {
   <div id="reduction-banner" class="banner banner-green" style="display:none"></div>
 
   <div id="kpi-grid" class="kpi-grid"></div>
+
+  <div id="metadata-section" class="section" style="display:none">
+    <h2>Domain Metadata</h2>
+    <div id="metadata-card" class="card"></div>
+  </div>
 
   <div id="chunk-section" class="section" style="display:none">
     <h2>Chunk Digest Localization</h2>
@@ -339,6 +367,114 @@ pre {
     kpiGrid.appendChild(card);
   });
 
+  function formatMetaValue(v) {
+    if (v === null || v === undefined) return 'null';
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') return String(v);
+    if (Array.isArray(v)) {
+      if (v.length === 0) return '[]';
+      if (v.every(function(x) { return typeof x !== 'object' || x === null; })) {
+        return v.map(String).join(', ');
+      }
+    }
+    return JSON.stringify(v);
+  }
+
+  function addMetaItem(grid, label, value) {
+    const item = el('div', 'meta-item');
+    item.appendChild(el('div', 'k', label));
+    item.appendChild(el('div', 'v', formatMetaValue(value)));
+    grid.appendChild(item);
+  }
+
+  if (data.metadata && typeof data.metadata === 'object' && !Array.isArray(data.metadata)) {
+    const metaKeys = Object.keys(data.metadata);
+    if (metaKeys.length > 0) {
+      document.getElementById('metadata-section').style.display = 'block';
+      const metaCard = document.getElementById('metadata-card');
+      const grid = el('div', 'meta-grid');
+      const handled = {};
+
+      if (data.metadata.genesis && typeof data.metadata.genesis === 'object') {
+        handled.genesis = true;
+        const g = data.metadata.genesis;
+        addMetaItem(grid, 'Genesis Revisions', 'rev ' + g.baseline_revision + ' -> rev ' + g.candidate_revision);
+        addMetaItem(grid, 'Solver Status', (g.baseline_status || '-') + ' / ' + (g.candidate_status || '-'));
+        addMetaItem(grid, 'Backend / Clock', (g.backend || '-') + ' | ' + (g.clock || '-'));
+        addMetaItem(grid, 'Declared --vary', Array.isArray(g.declared_vary) && g.declared_vary.length ? g.declared_vary : ['(none)']);
+        addMetaItem(grid, 'Observed Varied', Array.isArray(g.observed_varied_params) && g.observed_varied_params.length ? g.observed_varied_params : ['(none)']);
+        addMetaItem(grid, 'Confounded Params', Array.isArray(g.confounded_params) && g.confounded_params.length ? g.confounded_params : ['0']);
+      }
+
+      if (data.metadata.orderbook && typeof data.metadata.orderbook === 'object') {
+        handled.orderbook = true;
+        const ob = data.metadata.orderbook;
+        addMetaItem(grid, 'OrderBook Attribution', ob.attribution_status || '-');
+        addMetaItem(grid, 'Comparability / Queue', (ob.comparability_verdict || '-') + ' | ' + (ob.queue_order_status || '-'));
+        addMetaItem(grid, 'Engines', (ob.baseline_engine || '-') + ' vs ' + (ob.candidate_engine || '-'));
+        addMetaItem(grid, 'Rules', (ob.baseline_rule || '-') + ' vs ' + (ob.candidate_rule || '-'));
+        addMetaItem(grid, 'Fault Profiles', (ob.baseline_fault_profile || 'none') + ' vs ' + (ob.candidate_fault_profile || 'none'));
+        ['orderbook_attribution_status', 'comparability_verdict', 'queue_order_status',
+         'baseline_engine', 'candidate_engine', 'baseline_rule', 'candidate_rule',
+         'baseline_fault_profile', 'candidate_fault_profile',
+         'baseline_accounting_count', 'candidate_accounting_count'].forEach(function(k) { handled[k] = true; });
+      }
+
+      if (data.metadata.recovery && typeof data.metadata.recovery === 'object') {
+        handled.recovery = true;
+        const r = data.metadata.recovery;
+        addMetaItem(grid, 'SQLite Version', r.sqlite_lib_version || '-');
+        addMetaItem(grid, 'Recovery Checks Passed', r.all_checks_passed ? 'yes' : 'no');
+        addMetaItem(grid, 'Checkpoint / Suffix Replay', 'seq=' + r.after_commit_checkpoint_seq + ' (+' + r.after_commit_replayed_suffix + ' suffix)');
+        addMetaItem(grid, 'Integrity Checks', (r.before_integrity || '-') + ' / ' + (r.after_integrity || '-'));
+        addMetaItem(grid, 'Idempotency & Conflict', 'reuse=' + r.retry_after_advance_reused + ', conflict_rejected=' + r.payload_conflict_rejected);
+      }
+
+      metaKeys.forEach(function(k) {
+        if (!handled[k]) {
+          addMetaItem(grid, k, data.metadata[k]);
+        }
+      });
+
+      if (grid.children.length > 0) {
+        metaCard.appendChild(grid);
+      }
+
+      if (data.metadata.orderbook && data.metadata.orderbook.exploration_boundary_note) {
+        const note = el('div', 'meta-note');
+        note.appendChild(el('strong', '', 'Exploration Scope Boundary: '));
+        note.appendChild(el('span', '', data.metadata.orderbook.exploration_boundary_note));
+        metaCard.appendChild(note);
+      }
+)HTML";
+  html << R"HTML(
+      if (data.metadata.genesis && Array.isArray(data.metadata.genesis.parameter_diffs) &&
+          data.metadata.genesis.parameter_diffs.length > 0) {
+        const tbl = el('table');
+        const thead = el('thead');
+        const htr = el('tr');
+        ['Parameter Path', 'Baseline', 'Candidate', 'Declared --vary'].forEach(function(h) {
+          htr.appendChild(el('th', '', h));
+        });
+        thead.appendChild(htr);
+        tbl.appendChild(thead);
+        const tb = el('tbody');
+        data.metadata.genesis.parameter_diffs.forEach(function(pd) {
+          const tr = el('tr');
+          tr.appendChild(el('td', 'mono', pd.path));
+          tr.appendChild(el('td', 'mono val-b', pd.baseline));
+          tr.appendChild(el('td', 'mono val-c', pd.candidate));
+          const st = el('td');
+          st.appendChild(el('span', 'badge ' + (pd.declared_varied ? 'st-match' : 'st-violation'),
+            pd.declared_varied ? 'varied' : 'confounded'));
+          tr.appendChild(st);
+          tb.appendChild(tr);
+        });
+        tbl.appendChild(tb);
+        metaCard.appendChild(tbl);
+      }
+    }
+  }
+
   if (data.chunk_summary && Array.isArray(data.chunk_summary.chunks) && data.chunk_summary.chunks.length > 0) {
     document.getElementById('chunk-section').style.display = 'block';
     const strip = document.getElementById('chunk-strip');
@@ -368,6 +504,43 @@ pre {
   }
 
   const records = Array.isArray(data.records) ? data.records : [];
+  const violationsByRecord = new Set();
+  violations.forEach(function(v) {
+    if (v && typeof v.record_index === 'number') {
+      violationsByRecord.add(v.record_index);
+    }
+  });
+
+  // Precompute lowercase searchable text once on load (avoids repeated JSON.stringify per keystroke).
+  const searchIndex = records.map(function(rec) {
+    const parts = [String(rec.record_index || ''), String(rec.key || ''), String(rec.status || '')];
+    if (Array.isArray(rec.field_diffs)) {
+      rec.field_diffs.forEach(function(fd) {
+        parts.push(fd.field_path || '', fd.baseline_value || '', fd.candidate_value || '');
+      });
+    }
+    if (rec.baseline_json !== undefined && rec.baseline_json !== null) {
+      parts.push(JSON.stringify(rec.baseline_json));
+    }
+    if (rec.candidate_json !== undefined && rec.candidate_json !== null) {
+      parts.push(JSON.stringify(rec.candidate_json));
+    }
+    return parts.join(' ').toLowerCase();
+  });
+
+  function populateDrawer(drawer, rec) {
+    if (drawer.dataset.populated === '1') return;
+    drawer.dataset.populated = '1';
+    const left = el('div');
+    left.appendChild(el('div', 'muted mono', 'Baseline (line ' + (rec.baseline_line || '-') + ')'));
+    left.appendChild(el('pre', '', JSON.stringify(rec.baseline_json, null, 2)));
+    const right = el('div');
+    right.appendChild(el('div', 'muted mono', 'Candidate (line ' + (rec.candidate_line || '-') + ')'));
+    right.appendChild(el('pre', '', JSON.stringify(rec.candidate_json, null, 2)));
+    drawer.appendChild(left);
+    drawer.appendChild(right);
+  }
+
   let activeFilter = 'all';
   let searchText = '';
   let allExpanded = false;
@@ -378,20 +551,19 @@ pre {
     const q = searchText.trim().toLowerCase();
     let firstDiffAssigned = false;
 
-    records.forEach(function(rec) {
+    records.forEach(function(rec, recIdx) {
       const hasFieldDiffs = Array.isArray(rec.field_diffs) && rec.field_diffs.length > 0;
       const isDiffRec = hasFieldDiffs || rec.status === 'diff' || rec.status === 'input_mismatch' ||
           rec.status === 'missing_candidate' || rec.status === 'missing_baseline';
+      const hasViolation = rec.status === 'violation' ||
+          (Array.isArray(rec.violations) && rec.violations.length > 0) ||
+          violationsByRecord.has(rec.record_index);
 
       if (activeFilter === 'diff' && !isDiffRec) return;
-      if (activeFilter === 'violation' && rec.status !== 'violation') return;
+      if (activeFilter === 'violation' && !hasViolation) return;
       if (activeFilter === 'match' && rec.status !== 'match') return;
 
-      if (q) {
-        const hay = (String(rec.key) + ' ' + JSON.stringify(rec.field_diffs || []) + ' ' +
-          JSON.stringify(rec.baseline_json || '') + ' ' + JSON.stringify(rec.candidate_json || '')).toLowerCase();
-        if (hay.indexOf(q) === -1) return;
-      }
+      if (q && searchIndex[recIdx].indexOf(q) === -1) return;
 
       const tr = el('tr');
       if (!firstDiffAssigned && isDiffRec) {
@@ -426,29 +598,23 @@ pre {
         detailTd.appendChild(el('span', 'muted', rec.status === 'match' ? 'Identical within tolerance' : rec.status));
       }
 
-      const toggleBtn = el('button', '', allExpanded ? 'Hide Raw JSON' : 'Inspect Raw JSON');
-      toggleBtn.type = 'button';
-      toggleBtn.style.marginTop = '6px';
-      toggleBtn.style.fontSize = '11px';
-      toggleBtn.style.padding = '3px 8px';
-
-      const drawer = el('div', 'drawer' + (allExpanded ? ' open' : ''));
-      const left = el('div');
-      left.appendChild(el('div', 'muted mono', 'Baseline (line ' + (rec.baseline_line || '-') + ')'));
-      left.appendChild(el('pre', '', JSON.stringify(rec.baseline_json, null, 2)));
-      const right = el('div');
-      right.appendChild(el('div', 'muted mono', 'Candidate (line ' + (rec.candidate_line || '-') + ')'));
-      right.appendChild(el('pre', '', JSON.stringify(rec.candidate_json, null, 2)));
-      drawer.appendChild(left);
-      drawer.appendChild(right);
-
-      toggleBtn.addEventListener('click', function() {
-        const open = drawer.classList.toggle('open');
-        toggleBtn.textContent = open ? 'Hide Raw JSON' : 'Inspect Raw JSON';
+      const details = el('details', 'raw-details');
+      const summary = el('summary', '', allExpanded ? 'Hide Raw JSON' : 'Inspect Raw JSON');
+      const drawer = el('div', 'drawer');
+      details.appendChild(summary);
+      details.appendChild(drawer);
+      if (allExpanded) {
+        details.open = true;
+        populateDrawer(drawer, rec);
+      }
+      details.addEventListener('toggle', function() {
+        summary.textContent = details.open ? 'Hide Raw JSON' : 'Inspect Raw JSON';
+        if (details.open) {
+          populateDrawer(drawer, rec);
+        }
       });
 
-      detailTd.appendChild(el('div')).appendChild(toggleBtn);
-      detailTd.appendChild(drawer);
+      detailTd.appendChild(details);
       tr.appendChild(detailTd);
       tbody.appendChild(tr);
     });
@@ -471,9 +637,14 @@ pre {
     });
   });
 
+  let searchTimer = null;
   document.getElementById('search-input').addEventListener('input', function(e) {
     searchText = e.target.value;
-    renderRecords();
+    if (searchTimer !== null) clearTimeout(searchTimer);
+    searchTimer = setTimeout(function() {
+      searchTimer = null;
+      renderRecords();
+    }, 150);
   });
 
   document.getElementById('btn-toggle-all').addEventListener('click', function() {

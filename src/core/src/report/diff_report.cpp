@@ -132,6 +132,28 @@ nlohmann::json DiffReportToJson(const DiffReport& report) {
     violations_j.push_back(violation_to_json(v));
   }
 
+  nlohmann::json base_obj{
+      {"label", report.baseline_label},
+      {"sha256", report.baseline_sha256},
+      {"command", report.baseline_command},
+      {"duration_ms", report.baseline_duration_ms},
+      {"record_count", report.baseline_record_count},
+      {"has_end_marker", report.baseline_has_end_marker}};
+  if (report.baseline_stream_complete.has_value()) {
+    base_obj["stream_complete"] = *report.baseline_stream_complete;
+  }
+
+  nlohmann::json cand_obj{
+      {"label", report.candidate_label},
+      {"sha256", report.candidate_sha256},
+      {"command", report.candidate_command},
+      {"duration_ms", report.candidate_duration_ms},
+      {"record_count", report.candidate_record_count},
+      {"has_end_marker", report.candidate_has_end_marker}};
+  if (report.candidate_stream_complete.has_value()) {
+    cand_obj["stream_complete"] = *report.candidate_stream_complete;
+  }
+
   nlohmann::json j{
       {"schema_version", report.schema_version.empty() ? std::string(kReportSchemaVersion) : report.schema_version},
       {"tool_version", report.tool_version.empty() ? std::string(REPLAYDELTA_VERSION) : report.tool_version},
@@ -141,20 +163,8 @@ nlohmann::json DiffReportToJson(const DiffReport& report) {
       {"verdict", std::string(to_string(report.verdict))},
       {"exit_code", report.exit_code},
       {"summary", report.summary},
-      {"baseline",
-       {{"label", report.baseline_label},
-        {"sha256", report.baseline_sha256},
-        {"command", report.baseline_command},
-        {"duration_ms", report.baseline_duration_ms},
-        {"record_count", report.baseline_record_count},
-        {"has_end_marker", report.baseline_has_end_marker}}},
-      {"candidate",
-       {{"label", report.candidate_label},
-        {"sha256", report.candidate_sha256},
-        {"command", report.candidate_command},
-        {"duration_ms", report.candidate_duration_ms},
-        {"record_count", report.candidate_record_count},
-        {"has_end_marker", report.candidate_has_end_marker}}},
+      {"baseline", std::move(base_obj)},
+      {"candidate", std::move(cand_obj)},
       {"aligned_record_count", report.aligned_record_count},
       {"not_comparable_reasons", report.not_comparable_reasons},
       {"total_diff_records", report.total_diff_records},
@@ -238,6 +248,9 @@ bool DiffReportFromJson(const nlohmann::json& j, DiffReport& out_report, std::st
     r.baseline_duration_ms = b.value("duration_ms", 0.0);
     r.baseline_record_count = b.value("record_count", size_t{0});
     r.baseline_has_end_marker = b.value("has_end_marker", false);
+    if (b.contains("stream_complete") && b["stream_complete"].is_boolean()) {
+      r.baseline_stream_complete = b["stream_complete"].get<bool>();
+    }
   }
   if (j.contains("candidate") && j["candidate"].is_object()) {
     const auto& c = j["candidate"];
@@ -247,6 +260,9 @@ bool DiffReportFromJson(const nlohmann::json& j, DiffReport& out_report, std::st
     r.candidate_duration_ms = c.value("duration_ms", 0.0);
     r.candidate_record_count = c.value("record_count", size_t{0});
     r.candidate_has_end_marker = c.value("has_end_marker", false);
+    if (c.contains("stream_complete") && c["stream_complete"].is_boolean()) {
+      r.candidate_stream_complete = c["stream_complete"].get<bool>();
+    }
   }
 
   r.aligned_record_count = j.value("aligned_record_count", size_t{0});
@@ -300,8 +316,13 @@ bool DiffReportFromJson(const nlohmann::json& j, DiffReport& out_report, std::st
     s.chunk_size = cs.value("chunk_size", size_t{0});
     s.total_chunks = cs.value("total_chunks", size_t{0});
     s.divergent_chunks = cs.value("divergent_chunks", size_t{0});
-    if (cs.contains("first_divergent_chunk") && cs["first_divergent_chunk"].is_number_unsigned()) {
-      s.first_divergent_chunk = cs["first_divergent_chunk"].get<uint64_t>();
+    if (cs.contains("first_divergent_chunk")) {
+      const auto& fdc = cs["first_divergent_chunk"];
+      if (fdc.is_number_unsigned()) {
+        s.first_divergent_chunk = fdc.get<uint64_t>();
+      } else if (fdc.is_number_integer() && fdc.get<int64_t>() >= 0) {
+        s.first_divergent_chunk = static_cast<uint64_t>(fdc.get<int64_t>());
+      }
     }
     if (cs.contains("chunks") && cs["chunks"].is_array()) {
       for (const auto& c : cs["chunks"]) {
@@ -330,7 +351,11 @@ bool DiffReportFromJson(const nlohmann::json& j, DiffReport& out_report, std::st
     rs.reduced_output_path = red.value("reduced_output_path", std::string{});
     if (red.contains("kept_original_lines") && red["kept_original_lines"].is_array()) {
       for (const auto& ln : red["kept_original_lines"]) {
-        if (ln.is_number_unsigned()) rs.kept_original_lines.push_back(ln.get<uint64_t>());
+        if (ln.is_number_unsigned()) {
+          rs.kept_original_lines.push_back(ln.get<uint64_t>());
+        } else if (ln.is_number_integer() && ln.get<int64_t>() >= 0) {
+          rs.kept_original_lines.push_back(static_cast<uint64_t>(ln.get<int64_t>()));
+        }
       }
     }
     r.reduction = std::move(rs);
@@ -364,7 +389,8 @@ bool WriteDiffReportJson(const DiffReport& report,
     error = "Failed opening report JSON for write: " + PathToUtf8(path);
     return false;
   }
-  const std::string body = DiffReportToJson(report).dump(2) + "\n";
+  const std::string body =
+      DiffReportToJson(report).dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
   out.write(body.data(), static_cast<std::streamsize>(body.size()));
   out.flush();
   if (!out.good()) {

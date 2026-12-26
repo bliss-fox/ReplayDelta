@@ -26,7 +26,15 @@ struct TraceStream {
   bool records_after_end_marker{false};
   std::optional<uint64_t> declared_end_count;
   bool end_marker_count_mismatch{false};
+  bool invalid_end_marker{false};
+  std::string invalid_end_marker_reason;
+  bool was_json_array{false};
   nlohmann::json raw_end_marker;
+};
+
+struct ScalarKey {
+  std::string canonical; // Type-tagged canonical key (e.g. "n:1", "s:1", "b:true").
+  std::string display;   // Human-readable scalar label for reports/messages.
 };
 
 // Loads either a JSONL file (one JSON object per non-empty line) or a JSON array of objects.
@@ -40,19 +48,29 @@ bool LoadTraceFromString(std::string_view content,
                          TraceStream& out_stream,
                          std::string& error);
 
-// Writes records as compact JSONL (one JSON object per line), optionally appending {"_end":true,"count":N}.
+// Writes records as compact JSONL (or JSON array when as_json_array=true),
+// optionally appending {"_end":true,"count":N}.
 bool WriteTraceToFile(const std::filesystem::path& path,
                       const std::vector<TraceRecord>& records,
                       bool append_end_marker,
-                      std::string& error);
+                      std::string& error,
+                      bool as_json_array = false);
 
 std::string SerializeTraceToJsonl(const std::vector<TraceRecord>& records,
                                   bool append_end_marker);
 
+std::string SerializeTraceToJsonArray(const std::vector<TraceRecord>& records,
+                                      bool append_end_marker);
+
 // Resolves a dotted path like "meta.timestamp" or "com_m.0" inside a JSON value.
 const nlohmann::json* ResolveJsonPath(const nlohmann::json& root, std::string_view dotted_path);
 
-// Converts a scalar JSON value at dotted_path to a stable string key (returns std::nullopt if missing/complex).
+// Extracts a type-tagged canonical scalar key plus human-readable display string
+// (returns std::nullopt if missing, null, complex, or empty string).
+std::optional<ScalarKey> ExtractTypedScalarKey(const nlohmann::json& root, std::string_view dotted_path);
+
+// Converts a scalar JSON value at dotted_path to a type-tagged canonical string key
+// (returns std::nullopt if missing, null, complex, or empty string).
 std::optional<std::string> ExtractScalarKey(const nlohmann::json& root, std::string_view dotted_path);
 
 } // namespace replaydelta::core

@@ -94,19 +94,75 @@ bool is_input_path(std::string_view full_path,
   return false;
 }
 
+bool is_all_ascii_digits(std::string_view s) noexcept {
+  if (s.empty()) return false;
+  for (char c : s) {
+    if (c < '0' || c > '9') return false;
+  }
+  return true;
+}
+
 std::optional<BigDecimal> lookup_field_tol(const std::map<std::string, BigDecimal>& table,
                                            const std::optional<BigDecimal>& global_tol,
-                                           std::string_view field_path) {
+                                           std::string_view field_path,
+                                           bool is_input_field,
+                                           const std::vector<std::string>& explicit_input_fields,
+                                           bool auto_detect_input) {
+  // 1. Exact path match (works for both input and output paths, e.g. "input.price" or "com_m.0").
   const std::string exact_key(field_path);
   if (auto it = table.find(exact_key); it != table.end()) {
     return it->second;
   }
-  // If field_path is nested (e.g. "output.price"), allow unqualified rule "price" to apply.
+
+  // 2. Longest dot-prefix match (e.g. "com_m" -> "com_m.0", "com_m.nested.x").
+  //    For input fields, only honor explicit input path prefixes (never relax via non-input parent).
+  size_t pos = field_path.rfind('.');
+  while (pos != std::string_view::npos) {
+    const std::string_view prefix_sv = field_path.substr(0, pos);
+    if (!is_input_field || is_input_path(prefix_sv, explicit_input_fields, auto_detect_input)) {
+      const std::string prefix(prefix_sv);
+      if (auto it = table.find(prefix); it != table.end()) {
+        return it->second;
+      }
+    }
+    if (pos == 0) break;
+    pos = field_path.rfind('.', pos - 1);
+  }
+
+  // Input fields NEVER inherit leaf-name fallback or global tolerance.
+  if (is_input_field) {
+    return std::nullopt;
+  }
+
+  // 3. For non-input fields only: leaf segment match (e.g. "output.price" -> "price").
+  //    When trailing segments are numeric array indices (e.g. "output.com_m.0"),
+  //    also allow matching the owning non-numeric field name ("com_m").
   const size_t last_dot = field_path.rfind('.');
   if (last_dot != std::string_view::npos && last_dot + 1 < field_path.size()) {
-    const std::string leaf(field_path.substr(last_dot + 1));
-    if (auto it = table.find(leaf); it != table.end()) {
-      return it->second;
+    const std::string_view leaf_sv = field_path.substr(last_dot + 1);
+    if (!is_all_ascii_digits(leaf_sv)) {
+      const std::string leaf(leaf_sv);
+      if (auto it = table.find(leaf); it != table.end()) {
+        return it->second;
+      }
+    } else {
+      std::string_view trimmed = field_path;
+      while (true) {
+        const size_t d = trimmed.rfind('.');
+        if (d == std::string_view::npos) break;
+        const std::string_view seg = trimmed.substr(d + 1);
+        if (!is_all_ascii_digits(seg)) break;
+        trimmed = trimmed.substr(0, d);
+      }
+      const size_t owner_dot = trimmed.rfind('.');
+      const std::string_view owner_leaf =
+          (owner_dot == std::string_view::npos) ? trimmed : trimmed.substr(owner_dot + 1);
+      if (!owner_leaf.empty() && !is_all_ascii_digits(owner_leaf)) {
+        const std::string owner_key(owner_leaf);
+        if (auto it = table.find(owner_key); it != table.end()) {
+          return it->second;
+        }
+      }
     }
   }
   return global_tol;
@@ -155,8 +211,10 @@ void diff_json_values(const nlohmann::json& b,
     const auto bd = BigDecimal::FromJsonNumber(b);
     const auto cd = BigDecimal::FromJsonNumber(c);
     if (bd.has_value() && cd.has_value()) {
-      const auto abs_tol = lookup_field_tol(tols.field_abs, tols.global_abs, path);
-      const auto rel_tol = lookup_field_tol(tols.field_rel, tols.global_rel, path);
+      const auto abs_tol = lookup_field_tol(
+          tols.field_abs, tols.global_abs, path, input_flag, cfg.input_fields, auto_detect_input);
+      const auto rel_tol = lookup_field_tol(
+          tols.field_rel, tols.global_rel, path, input_flag, cfg.input_fields, auto_detect_input);
       if (BigDecimal::IsWithinTolerance(*bd, *cd, abs_tol, rel_tol)) {
         return;
       }
@@ -376,6 +434,20 @@ bool DiffEngine::Compare(const TraceStream& baseline,
   if (candidate.explicit_incomplete_end_marker) {
     push_unique_reason(rep.not_comparable_reasons, "candidate reported explicit incomplete _end=false marker");
   }
+  if (baseline.invalid_end_marker) {
+    push_unique_reason(rep.not_comparable_reasons,
+                       "baseline has invalid _end marker" +
+                           (baseline.invalid_end_marker_reason.empty()
+                                ? std::string{}
+                                : (": " + baseline.invalid_end_marker_reason)));
+  }
+  if (candidate.invalid_end_marker) {
+    push_unique_reason(rep.not_comparable_reasons,
+                       "candidate has invalid _end marker" +
+                           (candidate.invalid_end_marker_reason.empty()
+                                ? std::string{}
+                                : (": " + candidate.invalid_end_marker_reason)));
+  }
   if (baseline.records_after_end_marker) {
     push_unique_reason(rep.not_comparable_reasons, "baseline contains trailing records or duplicate markers after _end");
   }
@@ -394,6 +466,18 @@ bool DiffEngine::Compare(const TraceStream& baseline,
                            std::to_string(*candidate.declared_end_count) + ", actual " +
                            std::to_string(candidate.records.size()) + ")");
   }
+
+  const bool baseline_end_problem =
+      baseline.explicit_incomplete_end_marker || baseline.invalid_end_marker ||
+      baseline.records_after_end_marker || baseline.end_marker_count_mismatch;
+  const bool candidate_end_problem =
+      candidate.explicit_incomplete_end_marker || candidate.invalid_end_marker ||
+      candidate.records_after_end_marker || candidate.end_marker_count_mismatch;
+
+  rep.baseline_stream_complete = baseline.has_end_marker && !baseline_end_problem;
+  rep.candidate_stream_complete = candidate.has_end_marker && !candidate_end_problem;
+  const bool both_clean_end = *rep.baseline_stream_complete && *rep.candidate_stream_complete;
+
   if (config.require_end_marker) {
     if (!baseline.has_end_marker) {
       push_unique_reason(rep.not_comparable_reasons, "baseline missing required _end marker");
@@ -411,7 +495,7 @@ bool DiffEngine::Compare(const TraceStream& baseline,
   // 2. Build aligned pairs (positional or keyed).
   std::vector<AlignedPair> pairs;
   if (!config.key_field.has_value() || config.key_field->empty()) {
-    if (baseline.records.size() != candidate.records.size()) {
+    if (baseline.records.size() != candidate.records.size() && !both_clean_end) {
       push_unique_reason(rep.not_comparable_reasons,
                          "record count mismatch (baseline=" + std::to_string(baseline.records.size()) +
                              ", candidate=" + std::to_string(candidate.records.size()) + ")");
@@ -431,51 +515,119 @@ bool DiffEngine::Compare(const TraceStream& baseline,
     std::vector<std::string> ordered_keys;
     std::unordered_map<std::string, const TraceRecord*> b_map;
     std::unordered_map<std::string, const TraceRecord*> c_map;
+    std::unordered_map<std::string, size_t> b_pos;
+    std::unordered_map<std::string, size_t> c_pos;
+    std::unordered_map<std::string, std::string> key_display;
 
-    for (const auto& rec : baseline.records) {
-      auto k = ExtractScalarKey(rec.data, kf);
+    for (size_t i = 0; i < baseline.records.size(); ++i) {
+      const auto& rec = baseline.records[i];
+      auto k = ExtractTypedScalarKey(rec.data, kf);
       if (!k.has_value()) {
         push_unique_reason(rep.not_comparable_reasons,
-                           "baseline line " + std::to_string(rec.line_no) + " missing key field '" + kf + "'");
+                           "baseline line " + std::to_string(rec.line_no) + " missing or empty key field '" + kf + "'");
         continue;
       }
-      if (!b_map.emplace(*k, &rec).second) {
+      if (!b_map.emplace(k->canonical, &rec).second) {
         push_unique_reason(rep.not_comparable_reasons,
-                           "duplicate baseline key '" + *k + "' on field '" + kf + "'");
+                           "duplicate baseline key '" + k->display + "' on field '" + kf + "'");
         continue;
       }
-      ordered_keys.push_back(*k);
+      b_pos[k->canonical] = i;
+      key_display.emplace(k->canonical, k->display);
+      ordered_keys.push_back(k->canonical);
     }
 
-    for (const auto& rec : candidate.records) {
-      auto k = ExtractScalarKey(rec.data, kf);
+    for (size_t i = 0; i < candidate.records.size(); ++i) {
+      const auto& rec = candidate.records[i];
+      auto k = ExtractTypedScalarKey(rec.data, kf);
       if (!k.has_value()) {
         push_unique_reason(rep.not_comparable_reasons,
-                           "candidate line " + std::to_string(rec.line_no) + " missing key field '" + kf + "'");
+                           "candidate line " + std::to_string(rec.line_no) + " missing or empty key field '" + kf + "'");
         continue;
       }
-      if (!c_map.emplace(*k, &rec).second) {
+      if (!c_map.emplace(k->canonical, &rec).second) {
         push_unique_reason(rep.not_comparable_reasons,
-                           "duplicate candidate key '" + *k + "' on field '" + kf + "'");
+                           "duplicate candidate key '" + k->display + "' on field '" + kf + "'");
         continue;
       }
-      if (b_map.find(*k) == b_map.end()) {
-        ordered_keys.push_back(*k);
+      c_pos[k->canonical] = i;
+      key_display.emplace(k->canonical, k->display);
+      if (b_map.find(k->canonical) == b_map.end()) {
+        ordered_keys.push_back(k->canonical);
+      }
+    }
+
+    // Disambiguate display labels only when distinct scalar types share the same text (e.g. 1 vs "1").
+    std::unordered_map<std::string, size_t> display_counts;
+    for (const auto& ck : ordered_keys) {
+      ++display_counts[key_display[ck]];
+    }
+    auto format_key_label = [&](const std::string& canonical_key) -> std::string {
+      const std::string& raw_disp = key_display[canonical_key];
+      if (display_counts[raw_disp] > 1 && canonical_key.rfind("s:", 0) == 0) {
+        return "\"" + raw_disp + "\"";
+      }
+      return raw_disp;
+    };
+
+    // Determine whether unmatched keys indicate asymmetric tail truncation (when neither side has _end).
+    bool treat_unmatched_as_truncation = false;
+    if (!both_clean_end && !config.require_end_marker &&
+        !baseline.has_end_marker && !candidate.has_end_marker &&
+        !baseline_end_problem && !candidate_end_problem) {
+      bool has_b_only = false;
+      bool has_c_only = false;
+      int64_t max_matched_b = -1;
+      int64_t max_matched_c = -1;
+      for (const auto& ck : ordered_keys) {
+        const bool in_b = (b_map.find(ck) != b_map.end());
+        const bool in_c = (c_map.find(ck) != c_map.end());
+        if (in_b && in_c) {
+          max_matched_b = std::max(max_matched_b, static_cast<int64_t>(b_pos[ck]));
+          max_matched_c = std::max(max_matched_c, static_cast<int64_t>(c_pos[ck]));
+        } else if (in_b) {
+          has_b_only = true;
+        } else if (in_c) {
+          has_c_only = true;
+        }
+      }
+      if (has_b_only && !has_c_only) {
+        bool all_after_last_match = true;
+        for (const auto& ck : ordered_keys) {
+          if (b_map.find(ck) != b_map.end() && c_map.find(ck) == c_map.end()) {
+            if (static_cast<int64_t>(b_pos[ck]) < max_matched_b) {
+              all_after_last_match = false;
+              break;
+            }
+          }
+        }
+        treat_unmatched_as_truncation = all_after_last_match;
+      } else if (has_c_only && !has_b_only) {
+        bool all_after_last_match = true;
+        for (const auto& ck : ordered_keys) {
+          if (c_map.find(ck) != c_map.end() && b_map.find(ck) == b_map.end()) {
+            if (static_cast<int64_t>(c_pos[ck]) < max_matched_c) {
+              all_after_last_match = false;
+              break;
+            }
+          }
+        }
+        treat_unmatched_as_truncation = all_after_last_match;
       }
     }
 
     pairs.reserve(ordered_keys.size());
     uint64_t idx = 0;
-    for (const auto& k : ordered_keys) {
+    for (const auto& ck : ordered_keys) {
       ++idx;
       AlignedPair p;
       p.record_index = idx;
-      p.key = k;
-      if (auto it = b_map.find(k); it != b_map.end()) p.baseline = it->second;
-      if (auto it = c_map.find(k); it != c_map.end()) p.candidate = it->second;
-      if (p.baseline == nullptr || p.candidate == nullptr) {
+      p.key = format_key_label(ck);
+      if (auto it = b_map.find(ck); it != b_map.end()) p.baseline = it->second;
+      if (auto it = c_map.find(ck); it != c_map.end()) p.candidate = it->second;
+      if ((p.baseline == nullptr || p.candidate == nullptr) && treat_unmatched_as_truncation) {
         push_unique_reason(rep.not_comparable_reasons,
-                           "unmatched record key '" + k + "' (" +
+                           "unmatched record key '" + p.key + "' (" +
                                (p.baseline == nullptr ? "missing in baseline" : "missing in candidate") + ")");
       }
       pairs.push_back(p);
@@ -511,8 +663,15 @@ bool DiffEngine::Compare(const TraceStream& baseline,
   }
 
   std::vector<bool> record_has_diff(pairs.size(), false);
-  std::vector<RecordDiffEntry> all_entries;
-  all_entries.reserve(pairs.size());
+  // Bounded single-pass retention: never clone baseline_json/candidate_json for dropped rows,
+  // while guaranteeing all non-match records (up to max_records_in_report) are prioritized
+  // over matched rows in original chronological order.
+  const size_t max_keep = config.max_records_in_report;
+  rep.records_truncated = (pairs.size() > max_keep);
+  std::vector<RecordDiffEntry> kept_non_matches;
+  std::vector<RecordDiffEntry> kept_matches;
+  kept_non_matches.reserve(std::min(pairs.size(), max_keep));
+  kept_matches.reserve(std::min(pairs.size(), max_keep));
 
   for (size_t pair_idx = 0; pair_idx < pairs.size(); ++pair_idx) {
     const auto& p = pairs[pair_idx];
@@ -524,18 +683,27 @@ bool DiffEngine::Compare(const TraceStream& baseline,
 
     if (p.baseline == nullptr) {
       entry.status = "missing_baseline";
-      entry.candidate_json = p.candidate->data;
       record_has_diff[pair_idx] = true;
       ++rep.total_diff_records;
+      if (kept_non_matches.size() < max_keep) {
+        entry.candidate_json = p.candidate->data;
+        kept_non_matches.push_back(std::move(entry));
+        if (kept_non_matches.size() + kept_matches.size() > max_keep && !kept_matches.empty()) {
+          kept_matches.pop_back();
+        }
+      }
     } else if (p.candidate == nullptr) {
       entry.status = "missing_candidate";
-      entry.baseline_json = p.baseline->data;
       record_has_diff[pair_idx] = true;
       ++rep.total_diff_records;
+      if (kept_non_matches.size() < max_keep) {
+        entry.baseline_json = p.baseline->data;
+        kept_non_matches.push_back(std::move(entry));
+        if (kept_non_matches.size() + kept_matches.size() > max_keep && !kept_matches.empty()) {
+          kept_matches.pop_back();
+        }
+      }
     } else {
-      entry.baseline_json = p.baseline->data;
-      entry.candidate_json = p.candidate->data;
-
       diff_json_values(p.baseline->data, p.candidate->data, "",
                        p.record_index, p.baseline->line_no, p.candidate->line_no, p.key,
                        config, tols, auto_detect_input, entry.field_diffs);
@@ -576,36 +744,40 @@ bool DiffEngine::Compare(const TraceStream& baseline,
       } else {
         entry.status = "match";
       }
-    }
 
-    all_entries.push_back(std::move(entry));
-  }
-
-  // Prioritize retaining all non-match records (diffs/violations/input mismatches/missing)
-  // before filling any remaining budget with matched records, preserving record order.
-  if (all_entries.size() <= config.max_records_in_report) {
-    rep.records = std::move(all_entries);
-  } else {
-    rep.records_truncated = true;
-    size_t non_match_count = 0;
-    for (const auto& e : all_entries) {
-      if (e.status != "match") ++non_match_count;
-    }
-    const size_t match_budget =
-        (config.max_records_in_report > non_match_count)
-            ? (config.max_records_in_report - non_match_count)
-            : 0;
-    size_t kept_matches = 0;
-    rep.records.reserve(config.max_records_in_report);
-    for (auto& e : all_entries) {
-      if (rep.records.size() >= config.max_records_in_report) break;
-      if (e.status != "match") {
-        rep.records.push_back(std::move(e));
-      } else if (kept_matches < match_budget) {
-        ++kept_matches;
-        rep.records.push_back(std::move(e));
+      if (entry.status != "match") {
+        if (kept_non_matches.size() < max_keep) {
+          entry.baseline_json = p.baseline->data;
+          entry.candidate_json = p.candidate->data;
+          kept_non_matches.push_back(std::move(entry));
+          if (kept_non_matches.size() + kept_matches.size() > max_keep && !kept_matches.empty()) {
+            kept_matches.pop_back();
+          }
+        }
+      } else if (kept_non_matches.size() + kept_matches.size() < max_keep) {
+        entry.baseline_json = p.baseline->data;
+        entry.candidate_json = p.candidate->data;
+        kept_matches.push_back(std::move(entry));
       }
     }
+  }
+
+  // Merge kept_matches and kept_non_matches in ascending record_index order.
+  rep.records.reserve(kept_matches.size() + kept_non_matches.size());
+  size_t mi = 0;
+  size_t ni = 0;
+  while (mi < kept_matches.size() && ni < kept_non_matches.size()) {
+    if (kept_matches[mi].record_index < kept_non_matches[ni].record_index) {
+      rep.records.push_back(std::move(kept_matches[mi++]));
+    } else {
+      rep.records.push_back(std::move(kept_non_matches[ni++]));
+    }
+  }
+  while (mi < kept_matches.size()) {
+    rep.records.push_back(std::move(kept_matches[mi++]));
+  }
+  while (ni < kept_non_matches.size()) {
+    rep.records.push_back(std::move(kept_non_matches[ni++]));
   }
 
   // 5. Optional chunk SHA-256 digest summary (canonicalized numbers + tolerance-aware match).

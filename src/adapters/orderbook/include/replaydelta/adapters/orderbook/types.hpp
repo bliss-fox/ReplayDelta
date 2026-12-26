@@ -89,12 +89,6 @@ enum class QueueOrderComparisonStatus {
   NotSampled
 };
 
-enum class RepeatabilityStatus {
-  NotChecked,
-  Passed,
-  Failed
-};
-
 enum class ConservationStatus {
   Satisfied,
   Violated,
@@ -116,8 +110,7 @@ enum class ComparabilityVerdict {
   Comparable,
   InputOrderMismatch,
   IncompleteEvidence,
-  InputMismatchAndIncompleteEvidence,
-  SelfRepeatabilityFailed
+  InputMismatchAndIncompleteEvidence
 };
 
 enum class AttributionStatus {
@@ -127,8 +120,7 @@ enum class AttributionStatus {
   InsufficientEvidence,
   InputMismatchAndInsufficientEvidence,
   BothBuildsViolatedInvariant,
-  SingleBuildViolatedInvariant,
-  SuspendedNonDeterministic
+  SingleBuildViolatedInvariant
 };
 
 enum class UnknownReason {
@@ -167,7 +159,6 @@ std::string_view to_string(CommandEndStatus v);
 std::string_view to_string(SamplePoint v);
 std::string_view to_string(VisibilityScope v);
 std::string_view to_string(QueueOrderComparisonStatus v);
-std::string_view to_string(RepeatabilityStatus v);
 std::string_view to_string(ConservationStatus v);
 std::string_view to_string(PrefixInputStatus v);
 std::string_view to_string(EvidenceCompleteness v);
@@ -186,18 +177,6 @@ std::optional<OrderSide> parse_order_side(std::string_view s);
 std::optional<RunSide> parse_run_side(std::string_view s);
 std::optional<TraceEventKind> parse_trace_event_kind(std::string_view s);
 std::optional<CommandEndStatus> parse_command_end_status(std::string_view s);
-std::optional<SamplePoint> parse_sample_point(std::string_view s);
-std::optional<VisibilityScope> parse_visibility_scope(std::string_view s);
-std::optional<QueueOrderComparisonStatus> parse_queue_order_comparison_status(std::string_view s);
-std::optional<RepeatabilityStatus> parse_repeatability_status(std::string_view s);
-std::optional<ConservationStatus> parse_conservation_status(std::string_view s);
-std::optional<PrefixInputStatus> parse_prefix_input_status(std::string_view s);
-std::optional<EvidenceCompleteness> parse_evidence_completeness(std::string_view s);
-std::optional<ComparabilityVerdict> parse_comparability_verdict(std::string_view s);
-std::optional<AttributionStatus> parse_attribution_status(std::string_view s);
-std::optional<UnknownReason> parse_unknown_reason(std::string_view s);
-std::optional<InvariantViolationKind> parse_invariant_violation_kind(std::string_view s);
-std::optional<SlotStatus> parse_slot_status(std::string_view s);
 
 int attribution_exit_code(AttributionStatus status);
 bool is_valid_engine_id(std::string_view engine_id);
@@ -336,7 +315,6 @@ struct ExecutionRecord {
   std::vector<StateSample> state_samples;
   std::map<std::string, int64_t> order_reported_active_qty;
   std::map<std::string, int64_t> order_raw_open_qty;
-  RepeatabilityStatus repeatability_status{RepeatabilityStatus::NotChecked};
 };
 
 struct OrderAccounting {
@@ -412,12 +390,10 @@ struct ObservableDiff {
 struct SideRunMetadata {
   BuildMetadata build_info;
   SideConfig effective_config;
-  RepeatabilityStatus repeatability_status{RepeatabilityStatus::NotChecked};
   bool mcap_read_ok{false};
   std::string mcap_read_error;
   bool has_clean_eof_summary{false};
   bool has_truncated_tail{false};
-  std::string exec_path;
 
   bool operator==(const SideRunMetadata&) const = default;
 };
@@ -441,22 +417,6 @@ struct AlignedSlot {
   bool operator==(const AlignedSlot&) const = default;
 };
 
-struct RepeatabilityConflict {
-  std::string finding_id;
-  RunSide run_side{RunSide::Baseline};
-  std::string run1_path;
-  std::string run2_path;
-  std::string field_name;
-  std::string run1_summary;
-  std::string run2_summary;
-  std::optional<uint64_t> input_pos;
-  std::optional<uint32_t> output_ordinal;
-  std::string run1_locator;
-  std::string run2_locator;
-
-  bool operator==(const RepeatabilityConflict&) const = default;
-};
-
 struct ReportModel {
   std::string schema_version{std::string(kReportSchemaVersion)};
   std::string case_id;
@@ -466,8 +426,6 @@ struct ReportModel {
   std::vector<std::string> declared_varied_keys;
   std::vector<std::string> expected_invariants;
 
-  std::string baseline_exec_path;
-  std::string candidate_exec_path;
   SideRunMetadata baseline_meta;
   SideRunMetadata candidate_meta;
 
@@ -490,7 +448,6 @@ struct ReportModel {
   std::vector<AlignedSlot> aligned_slots;
   std::string recommended_next_experiment;
   std::string exploration_boundary_note;
-  std::vector<RepeatabilityConflict> repeatability_conflicts;
 };
 
 } // namespace replaydelta::adapters::orderbook

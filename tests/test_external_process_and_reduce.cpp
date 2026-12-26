@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <limits>
 
 using namespace replaydelta::core;
 
@@ -54,6 +55,15 @@ TEST_CASE("ParseAndExpandCommandTemplate preserves spaces in placeholders", "[pr
   REQUIRE(argv.size() == 5);
   CHECK(argv[2] == "/tmp/{output}/in.jsonl");
   CHECK(argv[4] == "/tmp/real_out.jsonl");
+
+  // Windows UNC double-quoted paths must stay intact (do not collapse \\ unless immediately preceding ").
+  REQUIRE(ParseAndExpandCommandTemplate(
+      "\"\\\\server\\share\\my tool.exe\" --dir \"C:\\data\\dir\\\\\" --msg \"say \\\"hi\\\"\"",
+      {}, argv, err));
+  REQUIRE(argv.size() == 5);
+  CHECK(argv[0] == "\\\\server\\share\\my tool.exe");
+  CHECK(argv[2] == "C:\\data\\dir\\");
+  CHECK(argv[4] == "say \"hi\"");
 }
 
 TEST_CASE("RunExternalCommand captures stdout, file output, non-zero exit, and timeout", "[process_reduce]") {
@@ -125,6 +135,31 @@ TEST_CASE("RunExternalCommand captures stdout, file output, non-zero exit, and t
     CHECK_FALSE(res.launched);
     CHECK(res.exit_code == -1);
     CHECK_FALSE(res.error_message.empty());
+  }
+
+  // 6. Output capture cap drains child cleanly without deadlocking and marks stdout_truncated.
+  {
+    ExternalProcessSpec spec;
+    spec.command_template = quoted_dummy_exe() + " --mode emit-large";
+    spec.max_output_bytes = 64;
+    const auto res = RunExternalCommand(spec);
+    REQUIRE(res.launched);
+    CHECK_FALSE(res.timed_out);
+    CHECK(res.exit_code == 0);
+    CHECK(res.stdout_truncated);
+    CHECK(res.stdout_text.size() == 64);
+  }
+
+  // 7. Huge timeout_ms (UINT64_MAX) is clamped safely without signed overflow UB.
+  {
+    ExternalProcessSpec spec;
+    spec.command_template = quoted_dummy_exe() + " --in {input} --mode match";
+    spec.placeholders["input"] = PathToUtf8(in_file);
+    spec.timeout_ms = std::numeric_limits<uint64_t>::max();
+    const auto res = RunExternalCommand(spec);
+    REQUIRE(res.launched);
+    CHECK_FALSE(res.timed_out);
+    CHECK(res.exit_code == 0);
   }
 
   std::error_code ec;
@@ -199,6 +234,142 @@ TEST_CASE("TraceReducer performs dependency-aware minimization and writes runnab
   CHECK(reloaded.records.size() == 2);
   CHECK(reloaded.has_end_marker);
   CHECK(reproduces(reloaded.records));
+
+  // Verify TraceReducer dep-key canonicalization: 1 and 1.0 group together, 1 and "1" stay separate, "" ungrouped.
+  {
+    TraceStream typed_s;
+    REQUIRE(LoadTraceFromString(
+        "{\"dep\":1,\"tag\":\"num_a\"}\n"
+        "{\"dep\":\"1\",\"tag\":\"str_a\"}\n"
+        "{\"dep\":\"\",\"tag\":\"empty_a\"}\n"
+        "{\"dep\":1.0,\"tag\":\"num_b\"}\n"
+        "{\"dep\":\"\",\"tag\":\"empty_b\"}\n",
+        "typed.jsonl", typed_s, err));
+
+    TraceReduceConfig tcfg;
+    tcfg.dep_key_field = "dep";
+    tcfg.max_evaluations = 50;
+    const auto tres = TraceReducer::Reduce(
+        typed_s.records, tcfg,
+        [](const std::vector<TraceRecord>& sub) -> bool {
+          bool has_a = false;
+          bool has_b = false;
+          for (const auto& r : sub) {
+            if (r.data["tag"] == "num_a") has_a = true;
+            if (r.data["tag"] == "num_b") has_b = true;
+          }
+          return has_a && has_b;
+        });
+    REQUIRE(tres.reproduced_original);
+    REQUIRE(tres.reduced_verified);
+    // Only the numeric 1 / 1.0 pair stays grouped; "1" and both "" records are dropped!
+    REQUIRE(tres.reduced_records.size() == 2);
+    CHECK(tres.reduced_records[0].data["tag"] == "num_a");
+    CHECK(tres.reduced_records[1].data["tag"] == "num_b");
+  }
+
+  std::error_code ec;
+  std::filesystem::remove_all(tmp, ec);
+}
+
+TEST_CASE("Stage 2B coverage: working_dir, >128KB simultaneous stdout+stderr deadlock stress, and TraceReducer edge cases", "[process_reduce]") {
+  const auto tmp = make_temp_dir("stage2b");
+  std::string err;
+
+  // 1. working_dir (--cwd): child reads relative input file located inside working_dir
+  {
+    const auto sub_cwd = tmp / "sub_cwd";
+    std::error_code ec;
+    std::filesystem::create_directories(sub_cwd, ec);
+    REQUIRE_FALSE(ec);
+
+    TraceStream s;
+    REQUIRE(LoadTraceFromString("{\"id\":1,\"val\":7}\n", "in", s, err));
+    REQUIRE(WriteTraceToFile(sub_cwd / "local_in.jsonl", s.records, true, err));
+
+    ExternalProcessSpec spec;
+    spec.working_dir = sub_cwd;
+    spec.command_template = quoted_dummy_exe() + " --in local_in.jsonl --mode match";
+    const auto res = RunExternalCommand(spec);
+    REQUIRE(res.launched);
+    CHECK(res.exit_code == 0);
+    TraceStream parsed;
+    REQUIRE(LoadTraceFromString(res.stdout_text, "out", parsed, err));
+    REQUIRE(parsed.records.size() == 1);
+    CHECK(parsed.records[0].data["result"] == 14);
+  }
+
+  // 2. Simultaneous >128 KB stdout + >128 KB stderr must drain concurrently without pipe deadlock
+  {
+    ExternalProcessSpec spec;
+    spec.command_template = quoted_dummy_exe() + " --noise-kb 160";
+    spec.timeout_ms = 15000;
+    const auto res = RunExternalCommand(spec);
+    REQUIRE(res.launched);
+    CHECK_FALSE(res.timed_out);
+    CHECK(res.exit_code == 0);
+    CHECK_FALSE(res.stdout_truncated);
+    CHECK_FALSE(res.stderr_truncated);
+    CHECK(res.stdout_text.size() == 160u * 1024u);
+    CHECK(res.stderr_text.size() == 160u * 1024u);
+  }
+
+  // 3. TraceReducer edge cases: empty trace, non-reproducing trace, max_evaluations cap, dep_key=nullopt
+  {
+    // 3a. Empty trace
+    const auto empty_res = TraceReducer::Reduce(
+        {}, TraceReduceConfig{},
+        [](const std::vector<TraceRecord>&) { return true; });
+    CHECK_FALSE(empty_res.reproduced_original);
+    CHECK_FALSE(empty_res.error_message.empty());
+
+    // Build 16 records where record 11 triggers
+    std::string raw;
+    for (int i = 1; i <= 16; ++i) {
+      raw += "{\"seq\":" + std::to_string(i) + (i == 11 ? ",\"boom\":true" : "") + "}\n";
+    }
+    TraceStream s;
+    REQUIRE(LoadTraceFromString(raw, "sixteen", s, err));
+    REQUIRE(s.records.size() == 16);
+
+    // 3b. Non-reproducing trace returns !reproduced_original and preserves original records
+    const auto norepro = TraceReducer::Reduce(
+        s.records, TraceReduceConfig{},
+        [](const std::vector<TraceRecord>&) { return false; });
+    CHECK_FALSE(norepro.reproduced_original);
+    CHECK(norepro.reduced_records.size() == 16);
+
+    // 3c. max_evaluations cap bounds total oracle evaluations strictly
+    TraceReduceConfig cap_cfg;
+    cap_cfg.max_evaluations = 4;
+    const auto capped = TraceReducer::Reduce(
+        s.records, cap_cfg,
+        [](const std::vector<TraceRecord>& sub) {
+          for (const auto& r : sub) {
+            if (r.data.value("boom", false)) return true;
+          }
+          return false;
+        });
+    CHECK(capped.reproduced_original);
+    CHECK(capped.evaluations <= 4);
+
+    // 3d. dep_key = std::nullopt reduces line-by-line to the single triggering record
+    TraceReduceConfig line_cfg;
+    line_cfg.dep_key_field = std::nullopt;
+    line_cfg.max_evaluations = 100;
+    const auto line_res = TraceReducer::Reduce(
+        s.records, line_cfg,
+        [](const std::vector<TraceRecord>& sub) {
+          for (const auto& r : sub) {
+            if (r.data.value("boom", false)) return true;
+          }
+          return false;
+        });
+    REQUIRE(line_res.reproduced_original);
+    REQUIRE(line_res.reduced_verified);
+    REQUIRE(line_res.reduced_records.size() == 1);
+    CHECK(line_res.reduced_records[0].data["seq"] == 11);
+  }
 
   std::error_code ec;
   std::filesystem::remove_all(tmp, ec);

@@ -1,3 +1,14 @@
+#ifndef _WIN32
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#ifdef __APPLE__
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE
+#endif
+#endif
+#endif
+
 #include "replaydelta/core/process/external_process.hpp"
 
 #include "replaydelta/core/util/utf8_path.hpp"
@@ -82,20 +93,6 @@ std::string format_resolved_argv(const std::vector<std::string>& argv) {
 
 #ifdef _WIN32
 
-std::optional<std::string> wide_to_utf8(std::wstring_view wide) {
-  if (wide.empty()) return std::string{};
-  const int needed = WideCharToMultiByte(
-      CP_UTF8, WC_ERR_INVALID_CHARS, wide.data(), static_cast<int>(wide.size()),
-      nullptr, 0, nullptr, nullptr);
-  if (needed <= 0) return std::nullopt;
-  std::string out(static_cast<size_t>(needed), '\0');
-  const int written = WideCharToMultiByte(
-      CP_UTF8, WC_ERR_INVALID_CHARS, wide.data(), static_cast<int>(wide.size()),
-      out.data(), needed, nullptr, nullptr);
-  if (written != needed) return std::nullopt;
-  return out;
-}
-
 std::optional<std::wstring> utf8_to_wide(std::string_view utf8, std::string& error) {
   if (utf8.empty()) return std::wstring{};
   if (utf8.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
@@ -131,7 +128,7 @@ std::string format_win32_error(DWORD err_code) {
     while (!wv.empty() && (wv.back() == L'\r' || wv.back() == L'\n' || wv.back() == L' ')) {
       wv.remove_suffix(1);
     }
-    if (auto u8 = wide_to_utf8(wv); u8.has_value()) {
+    if (auto u8 = WideToUtf8(wv); u8.has_value()) {
       msg = *u8;
     }
     LocalFree(buffer);
@@ -171,22 +168,56 @@ std::wstring quote_windows_arg(std::wstring_view arg) {
   return out;
 }
 
-void drain_win32_pipe(HANDLE h, std::string& out) {
+void drain_win32_pipe(HANDLE h, std::string& out, size_t max_bytes, bool& truncated) {
   char buf[4096];
   DWORD bytes_read = 0;
   while (ReadFile(h, buf, sizeof(buf), &bytes_read, nullptr) && bytes_read > 0) {
-    out.append(buf, bytes_read);
+    const size_t n = static_cast<size_t>(bytes_read);
+    if (max_bytes == 0) {
+      out.append(buf, n);
+    } else if (out.size() < max_bytes) {
+      const size_t keep = std::min(n, max_bytes - out.size());
+      out.append(buf, keep);
+      if (keep < n) {
+        truncated = true;
+      }
+    } else {
+      truncated = true;
+    }
   }
 }
 
 #else
 
-void drain_posix_fd(int fd, std::string& out) {
+int move_fd_above_stderr(int fd) noexcept {
+  if (fd < 0 || fd > STDERR_FILENO) {
+    return fd;
+  }
+  const int moved = ::fcntl(fd, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+  if (moved >= 0) {
+    ::close(fd);
+    return moved;
+  }
+  return fd;
+}
+
+void drain_posix_fd(int fd, std::string& out, size_t max_bytes, bool& truncated) {
   char buf[4096];
   for (;;) {
     const ssize_t n = ::read(fd, buf, sizeof(buf));
     if (n > 0) {
-      out.append(buf, static_cast<size_t>(n));
+      const size_t un = static_cast<size_t>(n);
+      if (max_bytes == 0) {
+        out.append(buf, un);
+      } else if (out.size() < max_bytes) {
+        const size_t keep = std::min(un, max_bytes - out.size());
+        out.append(buf, keep);
+        if (keep < un) {
+          truncated = true;
+        }
+      } else {
+        truncated = true;
+      }
     } else if (n < 0 && errno == EINTR) {
       continue;
     } else {
@@ -211,11 +242,28 @@ bool ParseAndExpandCommandTemplate(std::string_view command_template,
   for (size_t i = 0; i < command_template.size(); ++i) {
     const char ch = command_template[i];
     if (quote_char != '\0') {
-      if (ch == quote_char) {
+      if (quote_char == '"' && ch == '\\') {
+        // Windows CommandLineToArgvW-compatible backslash rule inside "...":
+        // Backslashes are literal UNLESS immediately followed by '"', so UNC paths
+        // like "\\server\share\tool.exe" stay intact while \" escapes a quote.
+        size_t bs = 0;
+        while (i + bs < command_template.size() && command_template[i + bs] == '\\') {
+          ++bs;
+        }
+        if (i + bs < command_template.size() && command_template[i + bs] == '"') {
+          current.append(bs / 2, '\\');
+          if ((bs % 2) == 1) {
+            current.push_back('"');
+          } else {
+            quote_char = '\0';
+          }
+          i += bs;
+        } else {
+          current.append(bs, '\\');
+          i += (bs - 1);
+        }
+      } else if (ch == quote_char) {
         quote_char = '\0';
-      } else if (quote_char == '"' && ch == '\\' && i + 1 < command_template.size() &&
-                 (command_template[i + 1] == '"' || command_template[i + 1] == '\\')) {
-        current.push_back(command_template[++i]);
       } else {
         current.push_back(ch);
       }
@@ -372,15 +420,20 @@ ExternalProcessResult RunExternalCommand(const ExternalProcessSpec& spec) {
 
   result.launched = true;
 
-  std::thread t_out(drain_win32_pipe, out_read, std::ref(result.stdout_text));
-  std::thread t_err(drain_win32_pipe, err_read, std::ref(result.stderr_text));
+  std::thread t_out(drain_win32_pipe, out_read, std::ref(result.stdout_text),
+                    spec.max_output_bytes, std::ref(result.stdout_truncated));
+  std::thread t_err(drain_win32_pipe, err_read, std::ref(result.stderr_text),
+                    spec.max_output_bytes, std::ref(result.stderr_truncated));
 
   const DWORD wait_ms =
       (spec.timeout_ms == 0)
           ? INFINITE
           : static_cast<DWORD>(std::min<uint64_t>(spec.timeout_ms, std::numeric_limits<DWORD>::max() - 1));
   const DWORD wait_rc = WaitForSingleObject(pi.hProcess, wait_ms);
-  if (wait_rc == WAIT_TIMEOUT) {
+  bool wait_ok = false;
+  if (wait_rc == WAIT_OBJECT_0) {
+    wait_ok = true;
+  } else if (wait_rc == WAIT_TIMEOUT) {
     result.timed_out = true;
     result.error_message = "Process timed out after " + std::to_string(spec.timeout_ms) + " ms";
     if (in_job && job != nullptr) {
@@ -389,20 +442,25 @@ ExternalProcessResult RunExternalCommand(const ExternalProcessSpec& spec) {
       TerminateProcess(pi.hProcess, 137);
     }
     WaitForSingleObject(pi.hProcess, 5000);
-  } else if (wait_rc != WAIT_OBJECT_0) {
+  } else {
     result.error_message = "WaitForSingleObject failed: " + format_win32_error(GetLastError());
     if (in_job && job != nullptr) {
       TerminateJobObject(job, 137);
     } else {
       TerminateProcess(pi.hProcess, 137);
     }
+    WaitForSingleObject(pi.hProcess, 5000);
   }
 
   DWORD raw_exit = 137;
-  if (!result.timed_out && GetExitCodeProcess(pi.hProcess, &raw_exit)) {
-    result.exit_code = static_cast<int>(raw_exit);
-  } else if (result.timed_out) {
+  if (result.timed_out) {
     result.exit_code = 137;
+  } else if (!wait_ok) {
+    result.exit_code = -1;
+  } else if (GetExitCodeProcess(pi.hProcess, &raw_exit)) {
+    result.exit_code = static_cast<int>(raw_exit);
+  } else {
+    result.exit_code = -1;
   }
 
   CloseHandle(pi.hThread);
@@ -479,21 +537,36 @@ ExternalProcessResult RunExternalCommand(const ExternalProcessSpec& spec) {
     ::close(out_pipe[0]);
     ::close(err_pipe[0]);
     ::close(exec_pipe[0]);
-    ::dup2(out_pipe[1], STDOUT_FILENO);
-    ::dup2(err_pipe[1], STDERR_FILENO);
-    ::close(out_pipe[1]);
-    ::close(err_pipe[1]);
+
+    // Move write ends above STDERR_FILENO so dup2/close cannot alias or clobber target FDs.
+    int out_wr = move_fd_above_stderr(out_pipe[1]);
+    int err_wr = move_fd_above_stderr(err_pipe[1]);
+    int exec_wr = move_fd_above_stderr(exec_pipe[1]);
+
+    if (out_wr != STDOUT_FILENO) {
+      while (::dup2(out_wr, STDOUT_FILENO) < 0 && errno == EINTR) {}
+      ::close(out_wr);
+    } else {
+      (void)::fcntl(STDOUT_FILENO, F_SETFD, 0);
+    }
+    if (err_wr != STDERR_FILENO) {
+      while (::dup2(err_wr, STDERR_FILENO) < 0 && errno == EINTR) {}
+      ::close(err_wr);
+    } else {
+      (void)::fcntl(STDERR_FILENO, F_SETFD, 0);
+    }
+
     if (!cwd_utf8.empty()) {
       if (::chdir(cwd_utf8.c_str()) != 0) {
         const PosixExecError pe{1, errno};
-        const ssize_t ignored = ::write(exec_pipe[1], &pe, sizeof(pe));
+        const ssize_t ignored = ::write(exec_wr, &pe, sizeof(pe));
         (void)ignored;
         std::_Exit(126);
       }
     }
     ::execvp(c_argv[0], c_argv.data());
     const PosixExecError pe{2, errno};
-    const ssize_t ignored = ::write(exec_pipe[1], &pe, sizeof(pe));
+    const ssize_t ignored = ::write(exec_wr, &pe, sizeof(pe));
     (void)ignored;
     std::_Exit(127);
   }
@@ -526,23 +599,32 @@ ExternalProcessResult RunExternalCommand(const ExternalProcessSpec& spec) {
 
   result.launched = true;
 
-  std::thread t_out(drain_posix_fd, out_pipe[0], std::ref(result.stdout_text));
-  std::thread t_err(drain_posix_fd, err_pipe[0], std::ref(result.stderr_text));
+  std::thread t_out(drain_posix_fd, out_pipe[0], std::ref(result.stdout_text),
+                    spec.max_output_bytes, std::ref(result.stdout_truncated));
+  std::thread t_err(drain_posix_fd, err_pipe[0], std::ref(result.stderr_text),
+                    spec.max_output_bytes, std::ref(result.stderr_truncated));
 
   int status = 0;
+  bool wait_ok = false;
   if (spec.timeout_ms == 0) {
     pid_t rc = -1;
     do {
       rc = ::waitpid(pid, &status, 0);
     } while (rc < 0 && errno == EINTR);
-    if (rc < 0) {
+    if (rc == pid) {
+      wait_ok = true;
+    } else {
       result.error_message = std::string("waitpid failed: ") + std::strerror(errno);
     }
   } else {
-    const auto deadline = t0 + std::chrono::milliseconds(spec.timeout_ms);
+    // Clamp timeout to 1 year to avoid signed int64_t overflow UB in steady_clock addition.
+    constexpr uint64_t kMaxTimeoutMs = 365ULL * 24ULL * 3600ULL * 1000ULL;
+    const uint64_t clamped_ms = std::min<uint64_t>(spec.timeout_ms, kMaxTimeoutMs);
+    const auto deadline = t0 + std::chrono::milliseconds(static_cast<int64_t>(clamped_ms));
     for (;;) {
       const pid_t rc = ::waitpid(pid, &status, WNOHANG);
       if (rc == pid) {
+        wait_ok = true;
         break;
       }
       if (rc < 0 && errno != EINTR) {
@@ -565,6 +647,8 @@ ExternalProcessResult RunExternalCommand(const ExternalProcessSpec& spec) {
 
   if (result.timed_out) {
     result.exit_code = 137;
+  } else if (!wait_ok) {
+    result.exit_code = -1;
   } else if (WIFEXITED(status)) {
     result.exit_code = WEXITSTATUS(status);
   } else if (WIFSIGNALED(status)) {

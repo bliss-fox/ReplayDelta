@@ -100,6 +100,10 @@ int HandleGenesisCommand(const std::vector<std::string>& args) {
   }
 
   std::string err;
+  if (!ValidateCommonOutputOptions(out_opts, err)) {
+    std::cerr << "Error: " << err << "\n";
+    return 2;
+  }
   if (rules_path.has_value()) {
     if (!replaydelta::core::LoadRulesFromFile(
             replaydelta::core::PathFromUtf8(*rules_path), opts.extra_rules, err)) {
