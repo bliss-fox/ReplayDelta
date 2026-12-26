@@ -1,132 +1,116 @@
-[ReplayDelta](../README.md) / 设计提案 · [项目愿景](PROJECT_VISION.md) · [四组实验与选型依据](engineering-notes.md) · [反事实实验](#exploration) · [跨项目对照](#integration)
+# ReplayDelta v0.7.0 Design & Data Contracts
 
-# 怎样知道一次改变究竟带来了什么？
+## 1. Architecture Overview
 
-**先写下想检验的判断，再决定哪些条件应当固定、哪些可以改变、哪些结果值得观察。** 同一份轨迹可以用于不同的提问，每次提问都有自己的比较条件。
+ReplayDelta is organized as a strict acyclic CMake library DAG centered on a domain-agnostic C++20 core:
 
-> **实现状态注释（2026-12-24）**：本文档中的 Phase 1（“四笔订单报告”原型）、Phase 2（`2A` SQLite WAL 单写者恢复与百单验收、`2B` 分块摘要与 DAG 缩减、`2C` Pro-Rata 比例分配探索 `#exploration`）、Phase 3（Genesis 只读四维轨迹与“支点 vs 负载”因果隔离审计 `#integration`、TraceDesk 五元组证据包与 6 条件自动失效护栏）、Phase 4（真实 Genesis `world_release` JSON 无侵入摄取、TraceDesk CLI 签署与 v0.2 原子审查导出、独立复现案例包、双路径性能基准）、Phase 5（POSIX 跨平台子进程与路径层、Linux/macOS 构建脚本、三平台 GitHub Actions CI + ASan+UBSan 与 Release 打包工作流）与 Phase 6（81 帧 Chrono 多步时序对齐与 `LevelC` 恢复点续跑、多速率控制时序与独立功/能残差审计 `timing-audit`、TraceDesk 客户端 `Genesis/runs.json` 真机桥接与一键 `genesis-pipeline`）均已实现并通过全量测试与独立只读复核。最新状态见[当前交接](CURRENT_HANDOFF.md)。
+```text
+replaydelta_core        (BigDecimal, SHA-256, UTF-8 paths, ExternalProcess,
+                         TraceStream, DiffEngine, RuleEngine, TraceReducer,
+                         Unified DiffReport rd.report.v2, Single-File HTML Report)
+   ├── replaydelta_orderbook  (OrderBook types, MCAP rd_order_mcap_v1 I/O,
+   │                           Liquibook + Reference FIFO/Pro-Rata adapters,
+   │                           independent invariants, in-process compare & reduce)
+   │      └── replaydelta_recovery (SQLite 3.50.4 WAL journal, checkpoint/restore,
+   │                                idempotency, conflict rejection, 100-buy recovery suite)
+   ├── replaydelta_genesis    (Generalized world_release parameter flattening,
+   │                           causal isolation against --vary, trajectory diff bridge)
+   └── replaydelta_tracedesk  (Lean exporter: Genesis/runs.json + ReplayDelta/report.{json,html})
+```
 
-目前有[四组独立实验](../README.md#run)与完整的 C++20 引擎/CLI 实装（Phase 1–6，跨外部仓库源码修改另按各仓授权进行）。
+All commands (`diff`, `run`, `reduce`, `orderbook`, `genesis`, `export-tracedesk`) converge onto one report schema (`rd.report.v2`), one HTML renderer, and one 5-code exit model. OrderBook (`-DREPLAYDELTA_ENABLE_ORDERBOOK=OFF`) and SQLite WAL recovery (`-DREPLAYDELTA_ENABLE_RECOVERY=OFF`) are optional CMake modules that can be omitted for a lean core binary.
 
-## 从一个问题到一份别人能接着做的实验
+Third-party resolution (`cmake/Dependencies.cmake`):
+- Vendored headers/sources under `third_party/`: `nlohmann/json` (always), `mcap` + `liquibook` (only when `REPLAYDELTA_ENABLE_ORDERBOOK=ON`).
+- `sqlite3` 3.50.4 (only when `REPLAYDELTA_ENABLE_RECOVERY=ON`): local cache, `-DREPLAYDELTA_USE_SYSTEM_SQLITE=ON`, or CMake `FetchContent`.
+- `Catch2` v3.16.1 (`BUILD_TESTING=ON` only): local cache or SHA-256-verified CMake `file(DOWNLOAD)`.
 
-| 工程师想知道 | 保持什么，改变什么 | 希望拿到的结果 |
+---
+
+## 2. Core Principles & Verdict Precedence
+
+Verdicts are determined strictly in the following order:
+
+1. **`ERROR` (exit `2`)**: Invalid flags/tolerances/JSON, file IO failure, missing required policy (e.g., `RoundingPolicyRequired`), or external command launch/non-zero/timeout failure.
+2. **`NOT_COMPARABLE` (exit `12`)**:
+   - Input stream mismatch (explicit `--input-fields` or auto-detected `input` object differs between baseline and candidate — input fields require exact equality unless an explicit input path tolerance is configured; or OrderBook `FileOrder` vs `LogTimeOrder` sequence differs);
+   - Truncation / incomplete stream (missing required `_end` marker, asymmetric `_end` marker, `_end:false`, records after `_end`, `_end.count` mismatch, invalid `_end` fields/status/unvalidated checksum, duplicate/missing/empty keys in `--key` mode, unclosed positional length mismatch or keyed tail truncation, OrderBook missing `CommandEndMarker` / unindexed MCAP);
+   - Causal confounding (in `genesis`, any parameter outside `--vary` changed, solver `status != "completed"`, or `brep_valid == false`).
+3. **`RULE_VIOLATION` (exit `11`)**: One or both sides violated an independent rule or domain invariant — even when baseline and candidate produced identical outputs (anti-masking).
+4. **`DIFF` (exit `10`)**: Comparable, zero rule violations, and at least one field/event diverges beyond configured exact decimal tolerances — or cleanly closed streams differ in emitted output records (`missing_candidate` / `missing_baseline`).
+5. **`MATCH` (exit `0`)**: Comparable, zero rule violations, and all fields/events match within tolerance.
+
+---
+
+## 3. Trace & Tolerance Contracts
+
+### 3.1 JSONL / JSON Array Traces
+
+- Each non-empty line in `.jsonl` (or element of a top-level JSON array) must be a JSON object.
+- UTF-8 BOM and `\r\n` line endings are handled transparently.
+- Optional end marker: a pure marker object containing `"_end": true` (or `"end_marker": true`) and optional `"count": N` signals clean stream completion and is excluded from data records.
+
+### 3.2 Arbitrary-Precision `BigDecimal`
+
+All numeric comparisons and rule evaluations use `replaydelta::core::BigDecimal` (base-10 arbitrary precision supporting fixed and scientific notation such as `1.4210854715202004e-14`), avoiding `int64_t` overflow and IEEE-754 drift.
+
+Symmetric tolerance predicate:
+
+```text
+|a - b| <= max(abs_tol, rel_tol * max(|a|, |b|))
+```
+
+When neither `abs_tol` nor `rel_tol` is specified, exact decimal equality (`|a - b| == 0`) is required.
+
+### 3.3 Declarative Rules (`rules.json`)
+
+Evaluated independently on both baseline and candidate streams. Accepts either `{"rules": [...]}` or a top-level JSON array `[...]`:
+
+| `kind` | Required Fields | Semantics |
 | --- | --- | --- |
-| 复现 · 昨天的现象还在吗？ | 同一构建、初态、配置、外部输入和顺序策略，独立重跑 | 可重复的轨迹，或两条互相冲突的原始记录及观察缺口 |
-| 验证 · 重构破坏了什么？ | 固定约定的规则与外部输入，核对实际消费序列，只更换受测构建 | 最早可见差异、逐侧规则检查、能检验修复的短案例 |
-| 探索 · 如果只改变这一条规则呢？ | 在同一可配置构建中只换声明的策略，保留共同约束，分别检验各自的规则 | 预测与实测对照、体现策略差别的案例、仍不能排除的解释 |
+| `conservation` | `lhs: [...]`, `rhs: [...]`, optional `tol` (default `"0"`) | `|\sum lhs - \sum rhs| <= tol` |
+| `bounds` | `field`, `min` and/or `max` | `min <= field <= max` |
+| `monotonic` | `field`, optional `direction` (`non_decreasing`, `strictly_increasing`, `non_increasing`, `strictly_decreasing`) | Adjacent record monotonicity |
+| `non_negative` | `field` | `field >= 0` |
+| `required_fields` | `fields: [...]`, optional `types: {field: "number"\|"string"\|"bool"\|"object"\|"array"}` | Non-null presence & type check |
 
-**报告从人的问题开始。** 首屏给出当前能做的判断、原始记录入口和最有区分力的下一次对照。展开后，按输入位置查两侧命令、输出、状态、测量范围及适用规则。导出的案例附运行说明、原始来源和结构化结果。接手人可在离线副本中复核、换题或否定原解释。AI 可以建议假设，所有采纳决定留给人。
+Every rule supports an optional `"when": {"field": "...", "equals": ...}` filter and dotted field paths (including array indices like `com_m.0`).
 
-**执行从最小依赖开始。** C++20 内核负责案例、隔离执行、事件对齐、差分和缩减。适配器定义业务身份、规则和可观察范围。优先以独立进程和版本化文件交换证据，回放时隔离外部写入。只拿到历史轨迹就只做已有观察的对照，另有可执行构建、初态与重跑条件才尝试复现。恢复点还要另验兼容性和完整性。
+---
 
-## 一份案例，两次执行
+## 4. External Process Runner & Runnable Reduction
 
-首个应用是单机、单品种的模拟订单簿。合成限价单按价格优先，同价按业务序号先进先出（FIFO），以在簿订单的价格成交。价格和数量均为整数，支持部分成交和撤销剩余数量。这个范围足以构造先分歧、后汇合的轨迹。
+- **`ExternalProcess`** (`replaydelta run` / `reduce`): Tokenizes `--baseline-cmd` and `--candidate-cmd` with quote preservation and single-pass `{input}` / `{output}` placeholder expansion before invoking Win32 `CreateProcessW` or POSIX `fork` + `execvp` directly (avoiding shell injection and space-in-path bugs). Both `stdout` and `stderr` pipes are drained asynchronously on dedicated threads to prevent pipe deadlocks, and timeouts forcefully terminate the entire child process tree (Win32 Job Object `TerminateJobObject` / POSIX process group `kill(-pid, SIGKILL)`).
+- **`TraceReducer`** (`replaydelta reduce`): Dependency-aware Zeller `ddmin`. When `--dep-key <field>` is given, records sharing the same scalar key are kept/dropped atomically in chronological order. The minimized trace is written to `--out <minimal.jsonl>` (or `reduced_case.json` + `reduced_input.mcap` for `--orderbook-case`) and re-verified directly on the written file.
 
-| 环节 | 需要保存的证据 | 用来排除什么 |
-| --- | --- | --- |
-| 冻结案例 | 初态、规则版本、输入原文、顺序策略、时钟与随机种子 | 两次运行的起点不同 |
-| 分别执行 | 两个独立进程各自记录构建标识、配置和**实际消费**的事件序列 | 声称读取了同一个文件，途中却发生重排或丢失 |
-| 对齐输出 | 每条输入关联零到多条有序输出，以及处理结束标记 | “该命令没有成交”和“记录到这里中断”混在一起 |
-| 核对状态 | 记录所覆盖的字段、观测时点及不可见的区间 | 用价位总量推断队列顺位，或用终态推断全过程 |
+---
 
-冻结清单同时记录待改变的变量、仍须成立的约束、允许随运行而变的响应，以及足以推翻预测的观察。每个构建在各自条件下先单独重复运行。若同一构建在约定条件下仍有分歧，报告保留两次轨迹，优先排查时钟、随机源、并发与外部输入。跨版本归因暂缓。
+## 5. Unified Report Schema (`rd.report.v2`) & Single-File HTML
 
-## 同一个症状，怎样区分两种解释？
+- `report.json` follows `schema_version = "rd.report.v2"` containing `tool_version`, `git_commit`, `mode`, `case_id`, `verdict`, `exit_code`, `summary`, `baseline`/`candidate` stats & digests, `not_comparable_reasons`, `first_input_diff`, `first_output_diff`, optional `chunk_summary`, optional `reduction`, `records`, `violations`, and domain `metadata`.
+- **`report.html`**: Zero-dependency single file (inline CSS + Vanilla JS) rendering summary KPIs, Domain Metadata (Genesis parameter diffs, OrderBook engines/rules/exploration scope boundary, Recovery checks), chunk localization, rule violations, and a debounced searchable record timeline with lazy `<details>` raw JSON inspection. Embedded JSON is serialized with UTF-8 replacement and escaped for `<`, `>`, `&`, `U+2028`, and `U+2029` inside `<script id="rd-data" type="application/json">`, and all dynamic DOM nodes use `textContent` to prevent `</script>` breakout or XSS injection.
 
-以下是**设计案例**。假设两个版本都收到 A、B 两笔同价买单，每笔 10。取快照并恢复后，依次送入同价卖单 S1、S2，每笔也是 10。
+---
 
-| 观察点 | 基准版 | 候选版 | 仅比较总量能否发现差异 |
-| --- | --- | --- | --- |
-| 快照前 | A、B | A、B | 此时相同 |
-| 恢复后 | A、B | B、A | 两侧仍有 20 |
-| S1 成交 | 买方 A | 买方 B | 两侧都剩 10 |
-| S2 成交 | 买方 B | 买方 A | 两侧都归零 |
+## 6. Domain Plugins
 
-若记录了完整队列，恢复后就能观察到首处差异。若只保存成交记录，最早能确认的是 S1 的买方不同。**报告的定位精度由观测范围决定。** 两种情形都需要进一步查证，才能把原因归到快照生成、反序列化或队列重建。
+### 6.1 OrderBook, MCAP & SQLite WAL Recovery
 
-最有用的一次补验是让候选版跳过快照，从相同初态完整执行。若完整执行也出错，继续检查撮合路径。若仅在续跑时出错，就能缩小检查范围。
+- Supports `liquibook_v2` and independent `reference_book` (`price_time_fifo_v1`, `pro_rata_by_resting_v1` with mandatory explicit rounding policy on indivisible remainders).
+- Reads/writes `rd_order_mcap_v1` MCAP archives (`FileOrder`, `LogTimeOrder`, `BizSeqOrder`).
+- Independently verifies FIFO priority, Pro-Rata allocation formula, limit price crossing, cancel completeness, and exact order conservation (`q_accepted == q_filled + reported_active + q_cancelled`).
+- SQLite `3.50.4` WAL (`synchronous=FULL`) recovery executes completely in-process: pre-commit transaction rollback + coordinator fencing, reopen + checkpoint restore + WAL suffix replay, idempotent request-key reuse across state advances, payload conflict rejection, and full comparison against an uninterrupted baseline (OS `SIGKILL` / hardware power-loss tearing remain outside scope).
 
-这与[真实的读取顺序实验](engineering-notes.md)有意形成对照。两者都能得到 S1 命中不同买方的结果。实验中输入已经不同，这个假设案例中输入完全一致。相同症状需要不同的处理。
+### 6.2 Generalized Genesis Plugin
 
-## 差异与规则分别判定
+- Loads arbitrary `world_release` JSON documents (`records[]` keyed by `revision`) without mechanism-specific field hardcoding.
+- Recursively flattens `design`, `geometry`, `simulation`, `backend`, `clock`, `parameters`, and `frame` into dotted parameter paths.
+- Matches `--vary` selectors by exact path (`design.hinge.pivot_mm.0`), prefix (`design.hinge.pivot_mm`), leaf name (`stiffness_n_m`), or 3D vector axis alias (`pivot_x_mm`). Undeclared parameter changes suspend comparability (`NOT_COMPARABLE`).
+- Extracts `snapshots` or `trajectory` frames (auto-detecting `time_us`/`step`/`frame_index`/`t` alignment keys) and compares through `DiffEngine` + `RuleEngine`.
 
-1. **可比性。** 先核对所需条件和记录完整度。输入重排仍值得展示，但不能据此判定实现回归。缺失的区间标记为未知。
-2. **行为差异。** 按输入位置和该输入内的输出顺序对齐。保存首个不等字段、两边的值、前后事件和原始记录位置。允许的变化应指向明确的规则修订。
-3. **独立不变量。** 对每笔已接受的订单检查 `委托量 = 累计成交量 + 活跃余量 + 已撤量`。拒单单列。两个版本即便给出完全相同的错误结果，这条检查仍应失败。
+### 6.3 Lean TraceDesk Export
 
-长轨迹可以按序计算每块输入和输出的摘要，再展开第一个不一致的块核对原文。上面的订单簿在 S2 后重新一致，单个时点的状态差异不具备单调性，直接对盘口哈希做二分可能跳过故障。
-
-<a id="exploration"></a>
-
-## 反事实实验｜如果换掉同价分配规则呢？
-
-**未来设计题，以下为手算预期。** [现有联合探针](../experiments/cross-check/probe.cpp)固定每单 10 手，只比较读取顺序。这里另建合成案例，不修改原实验，也不要求 Liquibook 支持新规则。
-
-1. **预测。** 若只改变分配规则，B 可以在第一笔卖单到达时就分到 1 手，最后每位买方的累计成交量与原规则相同。若 B 仍要等到第二次，预测就被推翻。
-2. **控制。** 两路从空簿开始，价格均为 100，按业务序号接收 A 买 6、B 买 2、S1 卖 4、S2 卖 4。固定构建、时钟、种子和外部命令，分别重跑，确认消费序列、初态及规则选择。若还同时换掉实现，先补同一策略下的跨版本对照。
-3. **改变。** 原规则在同价按业务序号 FIFO 分配。实验规则在该价位按每次卖单到达前各买单的活跃余量占比分配。此题可整除，遇到零头需另外约定和验证舍入方式。
-
-| 观察点 | FIFO 本次成交 (A, B) | 比例分配本次成交 (A, B) | 分配后各自的活跃余量 (A, B) |
-| --- | --- | --- | --- |
-| S1 | (4, 0) | (3, 1) | FIFO (2, 2)，比例 (3, 1) |
-| S2 | (2, 2) | (3, 1) | 两路均为 (0, 0) |
-| 两次合计 | (6, 2) | (6, 2) | 两路均为空簿 |
-
-**怎样读结果。** S1 产生一笔或两笔成交。保留原始有序回调，另按卖单与在簿买单身份汇总本次成交量。只有卖单处理结束且记录完整，才能把缺席的 B 计为 0。双方各按自己的版本检查分配规则，再共同核对数量守恒与价格。若比例版第一笔错误地均分成 (2, 2)，B 虽然提前成交，数量也守恒，比例规则仍应报错。一次令人满意的观察可能掩盖一次实现错误。
-
-**这些结论适用到哪里？** 结论限于给定外部订单和模型。真实参与者可能看到首笔成交后就改变下一笔委托。固定原命令只回答同样的订单在另一套规则下如何分配。若想比较参与者的反馈，需要另立实验、声明行为模型并重新生成响应。无法据此评价哪种制度更公平。
-
-## 什么样的短案例才值得保存？
-
-- **保留设计差别。** 若只问 B 能否提前成交，上例的 A、B、S1 已构成区分两种规则的最短输入前缀。删掉 S2 便失去“最终累计相同”的证据。删掉 A 后，两种规则都可让 B 立即成交，失去了原来的对照。
-- **保留故障。** 在前面的恢复案例中，保留 A、B、快照与恢复、S1，即可检验第一笔成交的买方。若希望同时证明终盘会重新相同，还需保留 S2。删除 A 后，B 排第一符合规则，这种缩减丢失了原故障。
-
-缩减前要写明必须保留的性质，每次删减都重跑两路，检查输入仍有效、性质仍成立，保留命令之间的依赖。修复后依次重跑缩短案例、原始案例和相邻正常案例。比较两种缩减方法时，在同一时间预算下同时看原故障复现率、重跑次数和剩余步骤。
-
-## 一次恢复要保住什么？
-
-拟用 SQLite 单写者在一笔事务内保存命令、请求键、载荷、原始结果和进度，提交后确认。若内存已变而提交失败，停流并重建。MCAP 由已提交记录导出，用于交换。恢复时核对快照版本、命令边界、队列、余量和去重信息，按已提交次序重放后缀，再核对重试能否返回旧回执而不新增成交。外部投递另验，现有 [SQLite 探针](../experiments/sqlite-check/result.txt)仅覆盖单写者累加器的两个进程退出点。
-
-用现有方案承担能胜任的工作。小案例先串行逐条比较。只有实际剖析表明确有瓶颈时，再分开测量内存执行和包含排队、提交、回执的可恢复执行路径。见[工程取舍](engineering-notes.md)。
-
-## 扩展边界
-
-| 目标 | 扩展前要通过的案例 |
-| --- | --- |
-| 快照续跑 | 100 笔同价、同时间戳的买单，每笔 1 手。取快照后卖出 37 手，再从快照恢复、重放并重试同一卖单。核对前 37 个买方顺序，余下 63 手，重试不得再次成交 |
-| [Genesis](https://github.com/bliss-fox/Genesis) 只读适配 | 区分撤销后迟到但被丢弃的结果、错误写回的结果和缺失记录。离散事件按业务规则核对，物理轨迹沿用仿真侧的单位、时间对齐和误差约束 |
-| [TraceDesk](https://github.com/bliss-fox/TraceDesk) 复验交接 | 案例、双方构建、比较策略、输入摘要与原始证据能一一对应。改变任一关键条件时，旧结论不得自动适用于新任务 |
-
-引擎应能独立生成差异报告。业务项目保留验收标准与最终决定。只读轨迹能支持的结论限于已记录字段，完整重跑和恢复能力需要分别验证。
-
-<a id="integration"></a>
-
-### 未来联合实验｜到底是支点动了，还是负载轻了？
-
-设想 AI 提出的新设计达标了。对照发现它既移动了支点，又减轻了负载。**可以确认两个设计在各自条件下的结果，暂时无法把改善归于移动支点。**
-
-1. **Genesis 定义物理问题。** 由创作者在隔离副本中固定原负载、驱动、评价目标、求解设置和约定的起始条件，核实新结构可以合法初始化。由 Genesis 分别重算原支点和新支点的运动，并按自身模型、单位与容差判断。运动引起的反馈可以不同。
-2. **ReplayDelta 比较条件与观察。** 保留最初两份记录，另列固定负载的对照，核对声明固定的量和实际输入、标出可比区间与最早可见的响应差别。若初态无法对齐或缺少负载记录，指出缺口。若还想知道改善是否依赖负载，再比较减载下的两个支点。
-3. **TraceDesk 组织复核。** 把反例、各次试验的适用条件和仍有争议的断言交给负责人。旧试验保留旧结论，补验形成新的判断。采纳权和签署权仍归原项目。
-
-这项设想比首个只读适配更远。三个项目各自可以独立使用。若现有脚本更容易复核，保留简单的报告交换即可。
-
-### 跨进程文件协议与全阶段 CLI 退出码契约（Phase 1–6）
-
-> **完整性威胁模型说明**：当前 `EvidenceBundle` 中的 `bundle_core_sha256`、`condition_fingerprint` 与 `signoff_record_sha256` 均为**无密钥 SHA-256 内容寻址摘要**（`integrity_model = "keyless_sha256_content_addressing"`），用于防止非恶意误改、错配 `--case`/`--report` 与跨条件复用；它不提供抗离线伪造的密码学不可抵赖签名，如需抗抵赖签署须由外部非对称签名（如 Ed25519 / Sigstore）或只读审计存储承载。
-
-| 退出码 | 语义归属 | 典型裁决 / 状态 |
-| ---: | --- | --- |
-| `0` | 核验通过 / 可比无违例 | `ComparableMatch`（订单簿）、`CleanComparable`（Genesis / 时序审计）、`Valid`（TraceDesk 证据包） |
-| `2` | 预检失败 / 契约违规 / 格式错误 | `PreflightError`（如参数错误、中部 JSON 损坏、跨案 `CaseIdMismatch`/`CaseSha256Conflict`/`InputSha256Conflict`、`PhysicalUnitMismatch`、`QualificationLevelInsufficient`、`QualificationCredentialMissing`、`QualificationLevelUpgradeForbidden`、`SyntheticCheckpointSliceForbidden`、`BuildIdConflict`、`HumanSignoffRequired`） |
-| `10` | 可比行为差异 / 固定条件轨迹偏离 | `ComparableDivergence`（订单簿可比输出分歧）、`chunk-diff` 检出差异、`TrajectoryDiverged`（Genesis 零声明变量变动下多步物理轨迹可观测偏离） |
-| `11` | 外部输入失配（暂停跨版本归因） | `SuspendedInputMismatch`（订单簿输入重排或 `timing-audit` 外部命令序列/初态不一致，同时保留单侧不变量与时序/能量违例） |
-| `12` | 证据不完整（缺证区间） | `InsufficientEvidence` / `IncompleteEvidence`（截断尾、空轨迹、缺 `CommandEndMarker`/`StepEndMarker`/`CycleEndMarker`、`emitted_event_count` 失配、缺 `PhysicsMetricSample`/执行器生效步号/`EnergyBalanceSample`、无索引 MCAP） |
-| `13` | 输入失配且证据不完整 | `InputMismatchAndInsufficientEvidence`（订单簿前缀输入不同且存在未知区间） |
-| `14` | 独立规则违例 / 超出声明容差 | `SingleBuildViolatedInvariant` / `BothBuildsViolatedInvariant`（订单簿守恒/FIFO/比例规则违例）、`StaleWritebackViolated` / `PhysicsToleranceExceeded`（Genesis 双侧对称容差与四维因果违例）、`TimingViolated` / `EnergyBalanceViolated` / `TimingAndEnergyViolated`（控制时序与功/能残差独立违例） |
-| `15` | 同一构建重复运行不稳定 | `SuspendedNonDeterministic`（同条件重复运行结果不一致，暂停跨版本归因） |
-| `16` | 控制变量隔离破坏（暂停单因归因） | `MultipleDeclaredVariablesChanged`（多参数同时变化）、`FixedConditionViolated`（`pinned_parameters` 变动、`RunHeader` 初态/驱动/求解设置分歧、偏离 `expected_varied_parameter`，或 `timing-audit` 双侧能量预算/目标/窗口不一致） |
-| `17` | 关键条件变更导致旧证据失效 | `StaleInvalidatedForNewCondition`（6 项 `ConditionSnapshot` 任一变更触发自动失效；`bundle-verify`、`bundle-signoff` 与 `tracedesk-export` 均返回 `17`，并禁止导出生效的 `decisions/` 与 `Genesis/runs.json`） |
-| `18` | 证据包完整性或签署绑定受损 | `TamperedEvidence`（`bundle_core_sha256`、`condition_fingerprint`、`signoff_record_sha256`、五元组/必需定位器、磁盘文件 SHA-256 或跨文件 `case_sha256`/`input_sha256` 核验失败；`bundle-verify`、`bundle-advise`、`bundle-signoff` 与 `tracedesk-export` 均返回 `18` 并拒写） |
+Exports any `rd.report.v2` report with valid 64-hex lowercase SHA-256 digests to:
+- `<out_dir>/Genesis/runs.json` (`schema: 1`, `closed` derived strictly from both streams completing cleanly and comparable verdict, `runs: [baseline, candidate]` with validated safe IDs, real 64-hex lowercase SHA-256 `loaded` digests, per-side violation `step` attribution, and JS-safe integer bounds)
+- `<out_dir>/ReplayDelta/report.json`
+- `<out_dir>/ReplayDelta/report.html`

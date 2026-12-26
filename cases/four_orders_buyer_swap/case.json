@@ -1,7 +1,7 @@
 {
   "schema_version": "rd.case.v1",
   "case_id": "four_orders_buyer_swap",
-  "description": "Case 3: Both sides use BizSeqOrder on orders_4.mcap; Baseline is liquibook_v2 and Candidate is reference_book with fault_profile=swap-first-two-buyers -> ComparableDivergence + FifoPriorityViolation (exit 10).",
+  "description": "Case 3: Both sides use BizSeqOrder on orders_4.mcap; Baseline is liquibook_v2 and Candidate is reference_book with fault_profile=swap-first-two-buyers -> ComparableDivergence + FifoPriorityViolation (exit 11).",
   "initial_state_kind": "EmptyBook",
   "input_archive_path": "orders_4.mcap",
   "input_sha256": "7b79d0239269d70d062714185d7d08d2abf74119df947bafcbfe18aa9bc1a9e4",

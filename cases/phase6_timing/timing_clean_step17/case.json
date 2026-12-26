@@ -1,9 +1,0 @@
-{
-  "schema_version": "rd.timing.case.v1",
-  "case_id": "timing_clean_step17",
-  "description": "Multirate control timing baseline: 250us physics step, 16-step PLC scan, 1-step actuator delay (issued=16 -> effective=17), work-energy residual within budget.",
-  "required_qualification_level": "LevelB_FullInitialRerun",
-  "matcher_key": "command",
-  "baseline_trace_path": "baseline_trace.jsonl",
-  "candidate_trace_path": "candidate_trace.jsonl"
-}

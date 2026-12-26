@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -13,6 +14,10 @@ namespace replaydelta::core {
 std::filesystem::path PathFromUtf8(std::string_view utf8);
 std::string PathToUtf8(const std::filesystem::path& path);
 std::string PathFilenameUtf8(const std::filesystem::path& path);
+
+#ifdef _WIN32
+std::optional<std::string> WideToUtf8(std::wstring_view wide);
+#endif
 
 std::string DetectCompilerVersion();
 

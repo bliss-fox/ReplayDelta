@@ -1,12 +1,12 @@
 {
   "schema_version": "rd.case.v1",
   "case_id": "four_orders_reordered",
-  "description": "Case 1: Same indexed cross.mcap replayed with FileOrder vs LogTimeOrder; input order mismatch suspends attribution (exit 11).",
+  "description": "Same indexed rd_order_mcap_v1 archive replayed with FileOrder vs LogTimeOrder; input order mismatch suspends attribution (NOT_COMPARABLE, exit 12).",
   "initial_state_kind": "EmptyBook",
-  "input_archive_path": "cross.mcap",
-  "input_sha256": "a908055fb47a615166816c48e720aa96778039e18e8f7e2b85a751684ad62a1b",
-  "input_channel": "example/orders",
-  "input_codec": "legacy_cross_text_v1",
+  "input_archive_path": "orders_reordered.mcap",
+  "input_sha256": "7b79d0239269d70d062714185d7d08d2abf74119df947bafcbfe18aa9bc1a9e4",
+  "input_channel": "rd/orders",
+  "input_codec": "rd_order_mcap_v1",
   "baseline_spec": {
     "engine_id": "liquibook_v2",
     "rule_version": "price_time_fifo_v1",

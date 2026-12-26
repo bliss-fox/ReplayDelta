@@ -1,6 +1,0 @@
-MSC_FULL_VER=194435230 C++=202002 Liquibook header=2.0.0
-buy_order=AB S1->A S2->B each=10@100 final_bids=0 final_asks=0
-buy_order=BA S1->B S2->A each=10@100 final_bids=0 final_asks=0
-partial buy=10 sold=4 remaining_before_cancel=6 cancelled=true post_cancel_SimpleOrder.open_qty=6 final_bids=0 final_asks=0
-post_cancel late_sell=6 matched=0 resting_asks=1
-PASS

@@ -20,21 +20,6 @@ namespace replaydelta::adapters::orderbook {
 
 namespace {
 
-using replaydelta::core::CommandEndStatus;
-using replaydelta::core::CommandType;
-using replaydelta::core::kMaxSafePrice;
-using replaydelta::core::kMaxSafeQty;
-using replaydelta::core::OrderBookStepResult;
-using replaydelta::core::OrderCommand;
-using replaydelta::core::OrderSide;
-using replaydelta::core::PriceLevelSnapshot;
-using replaydelta::core::RestingOrderEntry;
-using replaydelta::core::RunSide;
-using replaydelta::core::SamplePoint;
-using replaydelta::core::StateSample;
-using replaydelta::core::TraceEvent;
-using replaydelta::core::TraceEventKind;
-using replaydelta::core::VisibilityScope;
 
 struct RefOrder {
   std::string order_id;
@@ -621,7 +606,7 @@ std::string ReferenceBookAdapter::CaptureFullSnapshot(uint64_t at_seq) const {
     orders_arr.push_back(nlohmann::json{
         {"order_id", o.order_id},
         {"biz_seq", o.biz_seq},
-        {"side", std::string(replaydelta::core::to_string(o.side))},
+        {"side", std::string(to_string(o.side))},
         {"price_ticks", o.price_ticks},
         {"initial_qty", o.initial_qty},
         {"filled_qty", o.filled_qty},
@@ -719,7 +704,7 @@ bool ReferenceBookAdapter::RestoreFullSnapshot(const std::string& state_blob,
         error = "Snapshot order has negative or non-integer biz_seq";
         return false;
       }
-      const auto parsed_side = replaydelta::core::parse_order_side(oj.at("side").get<std::string>());
+      const auto parsed_side = parse_order_side(oj.at("side").get<std::string>());
       if (!parsed_side.has_value()) {
         error = "Snapshot order has invalid side";
         return false;
@@ -736,6 +721,10 @@ bool ReferenceBookAdapter::RestoreFullSnapshot(const std::string& state_blob,
         error = "Snapshot order has empty order_id";
         return false;
       }
+      if (o.side != OrderSide::Buy && o.side != OrderSide::Sell) {
+        error = "Snapshot order must have Buy or Sell side: " + o.order_id;
+        return false;
+      }
       if (o.price_ticks <= 0 || o.price_ticks > kMaxSafePrice) {
         error = "Snapshot order price_ticks out of safe bounds: " + o.order_id;
         return false;
@@ -750,9 +739,20 @@ bool ReferenceBookAdapter::RestoreFullSnapshot(const std::string& state_blob,
         error = "Snapshot order accounting quantities out of bounds: " + o.order_id;
         return false;
       }
-      if (o.rejected && (o.filled_qty != 0 || o.cancelled_qty != 0)) {
-        error = "Snapshot rejected order has non-zero fills or cancels: " + o.order_id;
-        return false;
+      if (o.rejected) {
+        if (o.filled_qty != 0 || o.cancelled_qty != 0 || o.cancelled) {
+          error = "Snapshot rejected order has non-zero fills or cancels: " + o.order_id;
+          return false;
+        }
+      } else {
+        if (o.cancelled != (o.cancelled_qty > 0)) {
+          error = "Snapshot order cancelled flag inconsistent with cancelled_qty: " + o.order_id;
+          return false;
+        }
+        if (o.filled_qty + o.active_qty() + o.cancelled_qty != o.initial_qty) {
+          error = "Snapshot order violates conservation (filled + active + cancelled != initial): " + o.order_id;
+          return false;
+        }
       }
 
       if (new_order_by_id.find(o.order_id) != new_order_by_id.end()) {
@@ -809,14 +809,6 @@ bool ReferenceBookAdapter::RestoreFullSnapshot(const std::string& state_blob,
       if (o.active_qty() > 0 && queued_order_ids.count(o.order_id) == 0) {
         error = "Snapshot active order missing from resting book queues: " + o.order_id;
         return false;
-      }
-    }
-
-    // Controlled fault injection for verifying snapshot queue-order corruption detection.
-    if (impl_->fault_profile == "corrupt-snapshot-swap-first-two-buyers" && !new_bids.empty()) {
-      auto& top_bids = new_bids.begin()->second;
-      if (top_bids.size() >= 2) {
-        std::swap(top_bids[0], top_bids[1]);
       }
     }
 

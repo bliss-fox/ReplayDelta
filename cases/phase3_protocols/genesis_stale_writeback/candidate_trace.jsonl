@@ -1,8 +1,0 @@
-{"record_type":"RunHeader","schema_version":"rd.genesis.trace.v1","qualification_level":"LevelA_ReadOnlyTraceAudit","run_label":"candidate_stale_wb","build_id":"genesis-v1.1-bug","initial_state_id":"init_pose_01","drive_profile":"ramp_50hz","solver_settings":"rk4_dt1ms","declared_parameters":{"pivot_pos":{"value":"120.0","unit":"mm"},"load_mass":{"value":"12.500","unit":"kg"}}}
-{"record_type":"TraceEvent","step_pos":1,"causal_key":{"session_id":"S1","run_id":"R2","revision":1,"generation":1},"event_kind":"ControlCommandIssued"}
-{"record_type":"TraceEvent","step_pos":1,"causal_key":{"session_id":"S1","run_id":"R2","revision":1,"generation":1},"event_kind":"StepEndMarker","end_status":"Completed"}
-{"record_type":"TraceEvent","step_pos":2,"causal_key":{"session_id":"S1","run_id":"R2","revision":1,"generation":1},"event_kind":"ControlCommandCancelled"}
-{"record_type":"TraceEvent","step_pos":2,"causal_key":{"session_id":"S1","run_id":"R2","revision":1,"generation":2},"event_kind":"ControlCommandIssued"}
-{"record_type":"TraceEvent","step_pos":2,"causal_key":{"session_id":"S1","run_id":"R2","revision":1,"generation":2},"event_kind":"StepEndMarker","end_status":"Completed"}
-{"record_type":"TraceEvent","step_pos":3,"causal_key":{"session_id":"S1","run_id":"R2","revision":1,"generation":1},"event_kind":"StateWriteback","detail":"BUG: cancelled stale gen=1 overwrote active gen=2"}
-{"record_type":"TraceEvent","step_pos":3,"causal_key":{"session_id":"S1","run_id":"R2","revision":1,"generation":2},"event_kind":"StepEndMarker","end_status":"Completed"}

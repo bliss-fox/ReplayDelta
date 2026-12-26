@@ -1,9 +1,0 @@
-{
-  "schema_version": "rd.timing.case.v1",
-  "case_id": "timing_reordered_input_with_early_step",
-  "description": "TraceDesk acceptance matrix #19 & timing.md T4: reordered external input suspends cross-version regression attribution (exit 11) WHILE preserving single-side TimingViolation on Candidate.",
-  "required_qualification_level": "LevelB_FullInitialRerun",
-  "matcher_key": "command",
-  "baseline_trace_path": "baseline_trace.jsonl",
-  "candidate_trace_path": "candidate_trace.jsonl"
-}

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "replaydelta/core/interfaces/i_order_book_adapter.hpp"
+#include "replaydelta/adapters/orderbook/interfaces.hpp"
 
 #include <cstdint>
 #include <memory>
@@ -10,7 +10,7 @@ namespace replaydelta::adapters::orderbook {
 
 inline constexpr std::string_view kOrderBookSnapshotSchemaVersion = "rd.snapshot.v1";
 
-class ReferenceBookAdapter final : public replaydelta::core::IOrderBookAdapter {
+class ReferenceBookAdapter final : public IOrderBookAdapter {
 public:
   explicit ReferenceBookAdapter(std::string fault_profile = "none",
                                 std::string rule_version = "price_time_fifo_v1",
@@ -28,14 +28,14 @@ public:
 
   void Reset();
 
-  replaydelta::core::OrderBookStepResult ApplyCommand(
-      const replaydelta::core::OrderCommand& cmd,
-      replaydelta::core::RunSide run_side) override;
+  OrderBookStepResult ApplyCommand(
+      const OrderCommand& cmd,
+      RunSide run_side) override;
 
-  replaydelta::core::StateSample CaptureStateSample(
-      replaydelta::core::SamplePoint point,
+  StateSample CaptureStateSample(
+      SamplePoint point,
       uint64_t after_input_pos,
-      replaydelta::core::VisibilityScope requested_scope) const override;
+      VisibilityScope requested_scope) const override;
 
   // Phase 2A: Deterministic full snapshot capture & restore (preserves ordered
   // per-price queues and full cross-snapshot OrderAccounting baseline).

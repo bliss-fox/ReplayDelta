@@ -191,4 +191,17 @@ std::optional<std::string> sha256_file_hex(const std::filesystem::path& path, st
   return hasher.FinalHex();
 }
 
+bool IsLowerHexSha256(std::string_view text) noexcept {
+  if (text.size() != 64) {
+    return false;
+  }
+  for (const char ch : text) {
+    const unsigned char uch = static_cast<unsigned char>(ch);
+    if (!((uch >= '0' && uch <= '9') || (uch >= 'a' && uch <= 'f'))) {
+      return false;
+    }
+  }
+  return true;
+}
+
 } // namespace replaydelta::core

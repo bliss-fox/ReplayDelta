@@ -1,8 +1,0 @@
-cmake_minimum_required(VERSION 3.20)
-project(LiquibookCheck LANGUAGES CXX)
-add_executable(probe probe.cpp ../s6/src/simple/simple_order.cpp)
-target_include_directories(probe PRIVATE ../s6/src)
-target_compile_features(probe PRIVATE cxx_std_20)
-if(MSVC)
-  target_compile_options(probe PRIVATE /utf-8 /Zc:__cplusplus)
-endif()

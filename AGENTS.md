@@ -1,61 +1,35 @@
-# ReplayDelta 跨 Agent 接手与维护约定
+# ReplayDelta Development & Maintenance Guide
 
-适用于本仓库的开发、复核和交接。新会话应能只凭仓库与获准查看的证据接手。不要依赖上一位 Agent 的聊天记录、机器路径或执行权限。
+Guidelines for working on `bliss-fox/ReplayDelta` (C++20, default branch `main`).
 
-## 进入仓库
+## Repository Baseline Check
 
-先在仓库根目录执行只读检查。核对远端属于 `bliss-fox/ReplayDelta`，默认分支为 `main`。
+Before editing, confirm repository state without overwriting existing work:
 
-```powershell
-git rev-parse --show-toplevel
-git remote get-url origin
+```bash
 git status -sb
 git log -5 --oneline
-git rev-parse HEAD origin/main
-git ls-remote origin refs/heads/main
 ```
 
-离线或缺少远端跟踪引用时，说明哪些版本尚未核实。工作区、当前提交、远端提交与受测版本分开记录。先保护已有改动，不能为了对齐覆盖他人的文件。
+Create a focused feature branch from `main` for substantive changes; keep diffs scoped and verify `git diff --check` before committing.
 
-1. 读[愿景](docs/PROJECT_VISION.md)与[产品蓝图](README.md)，明确接手者要用报告做什么判断。
-2. 读[长期记忆](docs/PROJECT_MEMORY.md)、[设计契约](docs/design.md)和[工程笔记](docs/engineering-notes.md)。替换依赖前再查[选型依据](docs/research.md)与[版本清单](experiments/dependencies.json)。换机先按[迁移说明](docs/PROJECT_MEMORY.md#move)核对原件。
-3. 读[当前交接](docs/CURRENT_HANDOFF.md)，按页内命令核对受测目录与后续变化。对实验结论追到输入、源码和原始输出。若文档落后，标明差异，只继承仍适用的部分。
-4. 首次接手先简述目标、已验证与未验证的边界、容易误判的反例、下一项能亲手试的结果和停点。随后继续本次授权的工作。交接页的建议不自动启动开发或授权发布。
+## Architecture & Build Rules
 
-## Codex、Antigravity 与 T3 的 Git 工作流
+- Read [README.md](README.md) and [docs/design.md](docs/design.md) for current CLI commands, exit codes, and `rd.report.v2` contracts.
+- Keep `src/core/` strictly domain-agnostic. Domain logic belongs in `src/adapters/orderbook/`, `src/recovery/`, `src/adapters/genesis/`, or `src/protocols/tracedesk/`.
+- Build natively with standard CMake (no Python wrapper scripts required):
 
-**按交付目标选位置。** 只讨论报告、查材料或准备复验时不建开发分支。独立且低风险的说明修订可在干净的 `main` 直接做。
+```bash
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
 
-- 正式启动报告实现、回放引擎或改变实验行为的工作后，从已核实的 `main` 为每个独立交付目标建一条短期分支，例如 `codex/four-order-report`。已有对应 T3 工作树就沿用并注明任务。
-- 换工具、补验和修订沿用本任务分支，独立任务并行写入时分开工作树并约定合入顺序。默认不设长期 `develop`，需要集中评审或远端要求时走 PR。
+- All first-party targets build with `/W4 /WX` (MSVC) and `-Wall -Wextra -Werror` (GCC/Clang). Optional sanitizers on GCC/Clang: `-DREPLAYDELTA_ENABLE_SANITIZERS=ON`.
+- Lightweight third-party headers/sources (`nlohmann/json`, `mcap`, `liquibook`) live in `third_party/`; `sqlite3` and `Catch2` are managed via `cmake/Dependencies.cmake`.
 
-**换手前固定对照。** 先明确基线、工作位置、唯一正式写入者和授权范围。其他窗口可并行设计和独立复核。检查暂存范围，按逻辑分次本地提交。交接时原窗口停写，新窗口复核完整提交号与未提交改动。分别记录实验目录版本、实际复现提交、构建与样本、交接版本和未验项。独立复核使用冻结输入及隔离输出，不把已有样本当作本次实跑。
+## Verification Expectations
 
-**保存与公开。** 负责人可一次明确本地提交、任务分支推送、交付接受、合入与推送主线的范围，未包含的操作不自动获权。短任务可等接受后只推 `main`。跨天、换机或远程复核时，只有获准公开的检查点才推到指定远端任务分支。确认可恢复副本，只有本机副本时明确说明。未提交内容、忽略的产物与私人材料另按许可保管。
-
-**合入主线。** 负责人接受后由指定的一个窗口收尾。对照最新远端和本地 `main`，核对批准的对象及拟合入的完整提交号。主线是目标提交的祖先时，在干净的主线用 `git merge --ff-only <已核准的提交号>` 快进。若分叉，先在任务分支整合最新主线，复核受影响的输入次序、规则、构建、输出与反例。批准对象改变时重新确认。保留已交付历史。下个任务从重新核实的主线开始。
-
-**每次推送。** 公开仓库的任务分支同样公开。先按下文的公开范围检查全部新增历史、提交说明及中间版本。仅普通推送获准的目标引用，不强推、不改写已共享历史、不批量推分支或标签。远端变化或拒绝时先查差异。推后用 `git ls-remote origin refs/heads/<目标分支>` 读回并比对完整提交号。
-
-**收尾回执。** 分列负责人决定、本地合入、远端核实与发布状态。发布 Release、删除分支和移除工作树另需授权，清理前检查独有提交、未提交与未跟踪文件、忽略的唯一原件和仍被依赖的复现实验。
-
-## 保持结论可复核
-
-- **先确认可比性。** 记录初态、顺序策略、规则、时钟、种子、构建与实际消费序列。同一构建重复运行不稳定，先保留两份记录。输入不同，就报告输入差异，暂缓版本归因。
-- **区分差异与违规。** 输入、每条命令的有序输出和状态分别检查。缺失结束标记的区间保留未知。独立验证领域规则，不能用终盘相同或第三方实现同意代替。
-- **保护反例。** 改变判据前先写明旧规则、拟议变化和受影响的用例。修复时保留原始失败，核对缩减案例、原题和相邻正常对照。对未运行或缺依赖的项目说明原因。
-- **限制外部影响。** 默认使用合成样本。回放中隔离外部写入。Genesis 定义物理单位、容差和写回规则，TraceDesk 组织复验。跨仓库更改另按所属仓库的授权执行。
-
-## 实验与交接
-
-按[复现说明](experiments/README.md)给每个探针使用独立构建目录，SQLite 脚本在空目录副本运行。使用旧输出作对照时不要改写原件。记录源码版本、工具链、依赖校验、实际命令、原始记录、摘要或 Git 对象及适用范围。只改说明时检查链接、示例和 `git diff --check`。改动执行路径时重跑受影响的实验与反例。
-
-由本轮写入者在交接前维护以下材料。
-
-| 触发条件 | 更新位置 |
-| --- | --- |
-| 阶段改变、复核通过或退回、留下阻塞、换机或换手 | 按[交接格式](docs/CURRENT_HANDOFF.md#update)更新当前状态、证据、缺口、下一步与停点。旧快照交给 Git 保留。 |
-| 新观察改变了实现取舍、依赖边界或测试策略 | 按[记忆格式](docs/PROJECT_MEMORY.md#record)记录原因、反例、代价与重审条件。影响对外语义时同步[设计契约](docs/design.md)。 |
-| 负责人确认产品目标发生变化 | 更新[愿景](docs/PROJECT_VISION.md)，同步 README 的中英内容，保留旧决定的适用范围。 |
-
-公开材料只放获准公开的合成案例与必要技术记录。不要提交依赖缓存、构建目录、私人轨迹、凭据或完整会话。提交前核对暂存范围，推送后核对远端。自测、独立复核和负责人决定分别记录。
+- **Keep comparability and rule checks distinct**: input mismatches, confounded parameters, and missing `_end` markers return `NOT_COMPARABLE` (exit `12`); independent rule/invariant failures return `RULE_VIOLATION` (exit `11`) even when baseline and candidate outputs match.
+- **Test real behavior, not mocks**: run all CTest suites (`decimal_and_util`, `diff_and_rules`, `external_process_and_reduce`, `html_and_report`, `orderbook_and_recovery`, `genesis_and_tracedesk`, `cli_smoke`) and exercise CLI smoke commands after modifying execution paths.
+- **Do not commit build outputs or transient artifacts**: keep `build/`, `out/`, `dist/`, `third_party/deps/`, and `*.db*` untracked.

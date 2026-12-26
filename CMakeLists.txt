@@ -1,39 +1,40 @@
 cmake_minimum_required(VERSION 3.20)
-project(ReplayDelta VERSION 0.6.1 LANGUAGES C CXX)
+project(ReplayDelta VERSION 0.7.0 LANGUAGES C CXX)
+
+include(CTest)
+include(GNUInstallDirs)
 
 find_package(Threads REQUIRED)
 
 option(REPLAYDELTA_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer on GCC/Clang" OFF)
+option(REPLAYDELTA_ENABLE_ORDERBOOK "Build OrderBook and MCAP adapter" ON)
+option(REPLAYDELTA_ENABLE_RECOVERY "Build SQLite WAL recovery suite (requires ORDERBOOK)" ON)
+
+if(REPLAYDELTA_ENABLE_RECOVERY AND NOT REPLAYDELTA_ENABLE_ORDERBOOK)
+  message(FATAL_ERROR "REPLAYDELTA_ENABLE_RECOVERY requires REPLAYDELTA_ENABLE_ORDERBOOK=ON")
+endif()
+
+set(_rd_has_orderbook 0)
+if(REPLAYDELTA_ENABLE_ORDERBOOK)
+  set(_rd_has_orderbook 1)
+endif()
+set(_rd_has_recovery 0)
+if(REPLAYDELTA_ENABLE_RECOVERY)
+  set(_rd_has_recovery 1)
+endif()
+
 if(REPLAYDELTA_ENABLE_SANITIZERS)
   if(MSVC)
     message(FATAL_ERROR "REPLAYDELTA_ENABLE_SANITIZERS is supported on GCC/Clang only.")
   endif()
   if(NOT CMAKE_C_COMPILER_ID STREQUAL CMAKE_CXX_COMPILER_ID)
-    message(FATAL_ERROR "REPLAYDELTA_ENABLE_SANITIZERS requires matching C and C++ compilers (got C='${CMAKE_C_COMPILER_ID}', CXX='${CMAKE_CXX_COMPILER_ID}').")
+    message(FATAL_ERROR "REPLAYDELTA_ENABLE_SANITIZERS requires matching C and C++ compilers.")
   endif()
 endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-
-set(REPLAYDELTA_DEPS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/deps" CACHE PATH "Path to verified dependencies")
-
-set(_replaydelta_required_deps
-  "${REPLAYDELTA_DEPS_DIR}/s0/cpp/mcap/include/mcap/mcap.hpp"
-  "${REPLAYDELTA_DEPS_DIR}/s6/src/simple/simple_order_book.h"
-  "${REPLAYDELTA_DEPS_DIR}/s6/src/simple/simple_order.cpp"
-  "${REPLAYDELTA_DEPS_DIR}/nlohmann_json/include/nlohmann/json.hpp"
-  "${REPLAYDELTA_DEPS_DIR}/catch2/catch_amalgamated.hpp"
-  "${REPLAYDELTA_DEPS_DIR}/catch2/catch_amalgamated.cpp"
-  "${REPLAYDELTA_DEPS_DIR}/sqlite3/sqlite3.h"
-  "${REPLAYDELTA_DEPS_DIR}/sqlite3/sqlite3.c"
-)
-foreach(_dep_path IN LISTS _replaydelta_required_deps)
-  if(NOT EXISTS "${_dep_path}")
-    message(FATAL_ERROR "Missing dependency: ${_dep_path}. Run scripts/prepare_deps.py first.")
-  endif()
-endforeach()
 
 find_package(Git QUIET)
 set(REPLAYDELTA_GIT_COMMIT "unknown")
@@ -51,68 +52,7 @@ if(GIT_FOUND)
   endif()
 endif()
 
-# Third-party isolated targets (SYSTEM includes + suppressed warnings)
-add_library(replaydelta_nlohmann_json INTERFACE)
-target_include_directories(replaydelta_nlohmann_json SYSTEM INTERFACE
-  "${REPLAYDELTA_DEPS_DIR}/nlohmann_json/include"
-)
-
-add_library(replaydelta_mcap_headers INTERFACE)
-target_include_directories(replaydelta_mcap_headers SYSTEM INTERFACE
-  "${REPLAYDELTA_DEPS_DIR}/s0/cpp/mcap/include"
-)
-
-add_library(liquibook_simple STATIC
-  "${REPLAYDELTA_DEPS_DIR}/s6/src/simple/simple_order.cpp"
-)
-target_include_directories(liquibook_simple SYSTEM PUBLIC
-  "${REPLAYDELTA_DEPS_DIR}/s6/src"
-)
-target_compile_features(liquibook_simple PUBLIC cxx_std_20)
-if(MSVC)
-  target_compile_options(liquibook_simple PRIVATE /w /utf-8 /Zc:__cplusplus /EHsc)
-else()
-  target_compile_options(liquibook_simple PRIVATE -w)
-endif()
-
-add_library(Catch2WithMain STATIC
-  "${REPLAYDELTA_DEPS_DIR}/catch2/catch_amalgamated.cpp"
-)
-target_include_directories(Catch2WithMain SYSTEM PUBLIC
-  "${REPLAYDELTA_DEPS_DIR}/catch2"
-)
-target_compile_features(Catch2WithMain PUBLIC cxx_std_20)
-if(MSVC)
-  target_compile_options(Catch2WithMain PRIVATE /w /utf-8 /Zc:__cplusplus /EHsc)
-else()
-  target_compile_options(Catch2WithMain PRIVATE -w)
-endif()
-
-add_library(sqlite3_amalgamation STATIC
-  "${REPLAYDELTA_DEPS_DIR}/sqlite3/sqlite3.c"
-)
-target_include_directories(sqlite3_amalgamation SYSTEM PUBLIC
-  "${REPLAYDELTA_DEPS_DIR}/sqlite3"
-)
-target_link_libraries(sqlite3_amalgamation PUBLIC
-  Threads::Threads
-  ${CMAKE_DL_LIBS}
-)
-target_compile_definitions(sqlite3_amalgamation PRIVATE
-  SQLITE_THREADSAFE=1
-  SQLITE_DEFAULT_WAL_SYNCHRONOUS=2
-)
-if(MSVC)
-  target_compile_options(sqlite3_amalgamation PRIVATE /w /utf-8)
-else()
-  target_compile_options(sqlite3_amalgamation PRIVATE -w)
-endif()
-
-if(REPLAYDELTA_ENABLE_SANITIZERS)
-  target_compile_options(liquibook_simple PRIVATE -fsanitize=address -fno-omit-frame-pointer)
-  target_compile_options(Catch2WithMain PRIVATE -fsanitize=address -fno-omit-frame-pointer)
-  target_compile_options(sqlite3_amalgamation PRIVATE -fsanitize=address -fno-omit-frame-pointer)
-endif()
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/Dependencies.cmake")
 
 function(replaydelta_apply_strict_flags target)
   target_compile_features(${target} PRIVATE cxx_std_20)
@@ -141,217 +81,248 @@ function(replaydelta_apply_strict_flags target)
     endif()
   endif()
   target_compile_definitions(${target} PRIVATE
+    "REPLAYDELTA_VERSION=\"${PROJECT_VERSION}\""
     "REPLAYDELTA_GIT_COMMIT=\"${REPLAYDELTA_GIT_COMMIT}\""
     "REPLAYDELTA_BUILD_CONFIG=\"$<CONFIG>\""
   )
 endfunction()
 
-# Self-written targets (strictly layered DAG)
+# ---------------------------------------------------------------------------
+# Core domain-agnostic engine
+# ---------------------------------------------------------------------------
 add_library(replaydelta_core STATIC
-  src/core/src/model/types.cpp
-  src/core/src/model/json_codecs.cpp
+  src/core/src/util/decimal.cpp
   src/core/src/util/sha256.cpp
   src/core/src/util/utf8_path.cpp
-  src/core/src/pipeline/execution_stream.cpp
-  src/core/src/pipeline/runner_orchestrator.cpp
-  src/core/src/pipeline/trace_aligner.cpp
-  src/core/src/pipeline/verdict_engine.cpp
-  src/core/src/report/report_json_serializer.cpp
-  src/core/src/report/report_markdown_renderer.cpp
-  src/core/src/analysis/chunk_digest.cpp
-  src/core/src/analysis/case_reducer.cpp
+  src/core/src/process/external_process.cpp
+  src/core/src/trace/trace_record.cpp
+  src/core/src/trace/rule_engine.cpp
+  src/core/src/trace/diff_engine.cpp
+  src/core/src/trace/trace_reducer.cpp
+  src/core/src/report/diff_report.cpp
+  src/core/src/report/html_report.cpp
 )
 target_include_directories(replaydelta_core PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src/core/include"
 )
 target_link_libraries(replaydelta_core PUBLIC
   replaydelta_nlohmann_json
+  Threads::Threads
 )
 replaydelta_apply_strict_flags(replaydelta_core)
 
-add_library(replaydelta_mcap_io STATIC
-  src/io/mcap/src/mcap_archive_reader.cpp
-  src/io/mcap/src/mcap_fixture_writer.cpp
-)
-target_include_directories(replaydelta_mcap_io PUBLIC
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/io/mcap/include"
-)
-target_link_libraries(replaydelta_mcap_io
-  PUBLIC
-    replaydelta_core
-  PRIVATE
-    replaydelta_mcap_headers
-    replaydelta_nlohmann_json
-)
-target_compile_definitions(replaydelta_mcap_io PRIVATE
-  MCAP_COMPRESSION_NO_ZSTD
-  MCAP_COMPRESSION_NO_LZ4
-)
-set_source_files_properties(src/io/mcap/src/mcap_archive_reader.cpp PROPERTIES
-  COMPILE_DEFINITIONS "MCAP_IMPLEMENTATION"
-)
-replaydelta_apply_strict_flags(replaydelta_mcap_io)
-
-add_library(replaydelta_orderbook STATIC
-  src/adapters/orderbook/src/orderbook_invariants.cpp
-  src/adapters/orderbook/src/liquibook_adapter.cpp
-  src/adapters/orderbook/src/reference_adapter.cpp
-)
-target_include_directories(replaydelta_orderbook PUBLIC
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/adapters/orderbook/include"
-)
-target_link_libraries(replaydelta_orderbook
-  PUBLIC
-    replaydelta_core
-  PRIVATE
-    liquibook_simple
-)
-if(MSVC)
-  set_source_files_properties(src/adapters/orderbook/src/liquibook_adapter.cpp PROPERTIES
-    COMPILE_OPTIONS "/wd4834"
+# ---------------------------------------------------------------------------
+# OrderBook + MCAP adapter (optional)
+# ---------------------------------------------------------------------------
+if(REPLAYDELTA_ENABLE_ORDERBOOK)
+  add_library(replaydelta_orderbook STATIC
+    src/adapters/orderbook/src/types.cpp
+    src/adapters/orderbook/src/json_codecs.cpp
+    src/adapters/orderbook/src/mcap_archive_reader.cpp
+    src/adapters/orderbook/src/mcap_fixture_writer.cpp
+    src/adapters/orderbook/src/liquibook_adapter.cpp
+    src/adapters/orderbook/src/reference_adapter.cpp
+    src/adapters/orderbook/src/orderbook_invariants.cpp
+    src/adapters/orderbook/src/trace_aligner.cpp
+    src/adapters/orderbook/src/verdict_engine.cpp
+    src/adapters/orderbook/src/runner_orchestrator.cpp
+    src/adapters/orderbook/src/orderbook_runner.cpp
   )
-else()
-  set_source_files_properties(src/adapters/orderbook/src/liquibook_adapter.cpp PROPERTIES
-    COMPILE_OPTIONS "-Wno-unused-result"
+  target_include_directories(replaydelta_orderbook PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/adapters/orderbook/include"
   )
+  target_link_libraries(replaydelta_orderbook
+    PUBLIC
+      replaydelta_core
+    PRIVATE
+      liquibook_simple
+      replaydelta_mcap_headers
+  )
+  target_compile_definitions(replaydelta_orderbook PRIVATE
+    MCAP_COMPRESSION_NO_ZSTD
+    MCAP_COMPRESSION_NO_LZ4
+  )
+  set_source_files_properties(src/adapters/orderbook/src/mcap_archive_reader.cpp PROPERTIES
+    COMPILE_DEFINITIONS "MCAP_IMPLEMENTATION"
+  )
+  if(MSVC)
+    set_source_files_properties(src/adapters/orderbook/src/liquibook_adapter.cpp PROPERTIES
+      COMPILE_OPTIONS "/wd4834"
+    )
+  else()
+    set_source_files_properties(src/adapters/orderbook/src/liquibook_adapter.cpp PROPERTIES
+      COMPILE_OPTIONS "-Wno-unused-result"
+    )
+  endif()
+  replaydelta_apply_strict_flags(replaydelta_orderbook)
 endif()
-replaydelta_apply_strict_flags(replaydelta_orderbook)
 
-add_library(replaydelta_recovery STATIC
-  src/recovery/src/journal_store.cpp
-  src/recovery/src/recovery_coordinator.cpp
-)
-target_include_directories(replaydelta_recovery PUBLIC
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/recovery/include"
-)
-target_link_libraries(replaydelta_recovery
-  PUBLIC
-    replaydelta_core
-    replaydelta_orderbook
-    replaydelta_mcap_io
-  PRIVATE
-    sqlite3_amalgamation
-)
-replaydelta_apply_strict_flags(replaydelta_recovery)
+# ---------------------------------------------------------------------------
+# SQLite WAL durable recovery (optional; requires OrderBook)
+# ---------------------------------------------------------------------------
+if(REPLAYDELTA_ENABLE_RECOVERY)
+  add_library(replaydelta_recovery STATIC
+    src/recovery/src/journal_store.cpp
+    src/recovery/src/recovery_coordinator.cpp
+    src/recovery/src/recovery_suite.cpp
+  )
+  target_include_directories(replaydelta_recovery PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/recovery/include"
+  )
+  target_link_libraries(replaydelta_recovery
+    PUBLIC
+      replaydelta_orderbook
+    PRIVATE
+      replaydelta_sqlite3
+  )
+  replaydelta_apply_strict_flags(replaydelta_recovery)
+endif()
 
+# ---------------------------------------------------------------------------
+# Generalized Genesis plugin
+# ---------------------------------------------------------------------------
 add_library(replaydelta_genesis STATIC
-  src/adapters/genesis/src/exact_decimal.cpp
-  src/adapters/genesis/src/genesis_trace_auditor.cpp
-  src/adapters/genesis/src/genesis_world_importer.cpp
-  src/adapters/genesis/src/control_timing_auditor.cpp
+  src/adapters/genesis/src/genesis_plugin.cpp
 )
 target_include_directories(replaydelta_genesis PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src/adapters/genesis/include"
 )
-target_link_libraries(replaydelta_genesis
-  PUBLIC
-    replaydelta_core
+target_link_libraries(replaydelta_genesis PUBLIC
+  replaydelta_core
 )
 replaydelta_apply_strict_flags(replaydelta_genesis)
 
+# ---------------------------------------------------------------------------
+# Lean TraceDesk exporter
+# ---------------------------------------------------------------------------
 add_library(replaydelta_tracedesk STATIC
-  src/protocols/tracedesk/src/evidence_bundle.cpp
   src/protocols/tracedesk/src/tracedesk_exporter.cpp
 )
 target_include_directories(replaydelta_tracedesk PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src/protocols/tracedesk/include"
 )
-target_link_libraries(replaydelta_tracedesk
-  PUBLIC
-    replaydelta_core
+target_link_libraries(replaydelta_tracedesk PUBLIC
+  replaydelta_core
 )
 replaydelta_apply_strict_flags(replaydelta_tracedesk)
 
-add_library(replaydelta_bench STATIC
-  src/bench/src/dual_path_benchmark.cpp
-)
-target_include_directories(replaydelta_bench PUBLIC
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/bench/include"
-)
-target_link_libraries(replaydelta_bench
-  PUBLIC
-    replaydelta_core
-    replaydelta_orderbook
-    replaydelta_recovery
-)
-replaydelta_apply_strict_flags(replaydelta_bench)
-
+# ---------------------------------------------------------------------------
+# CLI executable
+# ---------------------------------------------------------------------------
 add_executable(replaydelta_cli
-  src/cli/process_runner.cpp
-  src/cli/phase2_commands.cpp
-  src/cli/phase3_commands.cpp
-  src/cli/phase4_commands.cpp
-  src/cli/phase6_commands.cpp
+  src/cli/cli_platform.cpp
+  src/cli/cmd_diff.cpp
+  src/cli/cmd_run.cpp
+  src/cli/cmd_reduce.cpp
+  src/cli/cmd_orderbook.cpp
+  src/cli/cmd_genesis.cpp
+  src/cli/cmd_export.cpp
   src/cli/main.cpp
 )
 set_target_properties(replaydelta_cli PROPERTIES OUTPUT_NAME "replaydelta")
 target_link_libraries(replaydelta_cli PRIVATE
   replaydelta_core
-  replaydelta_mcap_io
-  replaydelta_orderbook
-  replaydelta_recovery
   replaydelta_genesis
   replaydelta_tracedesk
-  replaydelta_bench
+)
+if(REPLAYDELTA_ENABLE_ORDERBOOK)
+  target_link_libraries(replaydelta_cli PRIVATE replaydelta_orderbook)
+endif()
+if(REPLAYDELTA_ENABLE_RECOVERY)
+  target_link_libraries(replaydelta_cli PRIVATE replaydelta_recovery)
+endif()
+target_compile_definitions(replaydelta_cli PRIVATE
+  "REPLAYDELTA_HAS_ORDERBOOK=${_rd_has_orderbook}"
+  "REPLAYDELTA_HAS_RECOVERY=${_rd_has_recovery}"
 )
 replaydelta_apply_strict_flags(replaydelta_cli)
 
-add_executable(replaydelta_tests
-  tests/test_sha256_and_manifest.cpp
-  tests/test_alignment_endmarker.cpp
-  tests/test_invariants_accounting.cpp
-  tests/test_three_baseline_cases.cpp
-  tests/test_counterexamples_regression.cpp
-  tests/test_phase2a_sqlite_recovery.cpp
-  tests/test_phase2b_chunk_and_reduce.cpp
-  tests/test_phase2c_pro_rata.cpp
-  tests/test_phase3a_genesis_adapter.cpp
-  tests/test_phase3b_tracedesk_bundle.cpp
-  tests/test_phase4a_genesis_world_import.cpp
-  tests/test_phase4b_tracedesk_export_and_package.cpp
-  tests/test_phase4c_dual_path_bench.cpp
-  tests/test_phase5_portability.cpp
-  tests/test_phase6a_genesis_trajectory.cpp
-  tests/test_phase6b_control_timing.cpp
-  tests/test_phase6c_tracedesk_interop_and_pipeline.cpp
-  tests/test_v061_audit_hardening.cpp
+# ---------------------------------------------------------------------------
+# Install rules
+# ---------------------------------------------------------------------------
+install(TARGETS replaydelta_cli
+  RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
 )
-target_include_directories(replaydelta_tests PRIVATE
-  "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+install(DIRECTORY cases
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/replaydelta"
 )
-target_link_libraries(replaydelta_tests PRIVATE
-  replaydelta_core
-  replaydelta_mcap_io
-  replaydelta_orderbook
-  replaydelta_recovery
-  replaydelta_genesis
-  replaydelta_tracedesk
-  replaydelta_bench
-  Catch2WithMain
+install(FILES LICENSE README.md CHANGELOG.md
+  DESTINATION "${CMAKE_INSTALL_DOCDIR}"
 )
-target_compile_definitions(replaydelta_tests PRIVATE
-  "REPLAYDELTA_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
-  "REPLAYDELTA_CLI_PATH=\"$<TARGET_FILE:replaydelta_cli>\""
+install(FILES
+  third_party/nlohmann/LICENSE.MIT
+  DESTINATION "${CMAKE_INSTALL_DOCDIR}/licenses"
+  RENAME "nlohmann_json-LICENSE.MIT"
 )
-add_dependencies(replaydelta_tests replaydelta_cli)
-replaydelta_apply_strict_flags(replaydelta_tests)
+if(REPLAYDELTA_ENABLE_ORDERBOOK)
+  install(FILES
+    third_party/mcap/LICENSE
+    DESTINATION "${CMAKE_INSTALL_DOCDIR}/licenses"
+    RENAME "mcap-LICENSE"
+  )
+  install(FILES
+    third_party/liquibook/license.txt
+    DESTINATION "${CMAKE_INSTALL_DOCDIR}/licenses"
+    RENAME "liquibook-license.txt"
+  )
+endif()
 
-enable_testing()
-add_test(NAME replaydelta.sha256 COMMAND replaydelta_tests "[sha256]")
-add_test(NAME replaydelta.alignment COMMAND replaydelta_tests "[alignment]")
-add_test(NAME replaydelta.invariants COMMAND replaydelta_tests "[invariants]")
-add_test(NAME replaydelta.baseline COMMAND replaydelta_tests "[baseline]")
-add_test(NAME replaydelta.counterexamples COMMAND replaydelta_tests "[counterexamples]")
-add_test(NAME replaydelta.phase2a COMMAND replaydelta_tests "[phase2a]")
-add_test(NAME replaydelta.phase2b COMMAND replaydelta_tests "[phase2b]")
-add_test(NAME replaydelta.phase2c COMMAND replaydelta_tests "[phase2c]")
-add_test(NAME replaydelta.phase3a COMMAND replaydelta_tests "[phase3a]")
-add_test(NAME replaydelta.phase3b COMMAND replaydelta_tests "[phase3b]")
-add_test(NAME replaydelta.phase4a COMMAND replaydelta_tests "[phase4a]")
-add_test(NAME replaydelta.phase4b COMMAND replaydelta_tests "[phase4b]")
-add_test(NAME replaydelta.phase4c COMMAND replaydelta_tests "[phase4c]")
-add_test(NAME replaydelta.phase5 COMMAND replaydelta_tests "[phase5]")
-add_test(NAME replaydelta.phase6a COMMAND replaydelta_tests "[phase6a]")
-add_test(NAME replaydelta.phase6b COMMAND replaydelta_tests "[phase6b]")
-add_test(NAME replaydelta.phase6c COMMAND replaydelta_tests "[phase6c]")
-add_test(NAME replaydelta.v061 COMMAND replaydelta_tests "[v061]")
+# ---------------------------------------------------------------------------
+# Tests (only when BUILD_TESTING=ON)
+# ---------------------------------------------------------------------------
+if(BUILD_TESTING)
+  add_executable(replaydelta_dummy_target
+    tests/dummy_target.cpp
+  )
+  target_link_libraries(replaydelta_dummy_target PRIVATE
+    replaydelta_nlohmann_json
+  )
+  replaydelta_apply_strict_flags(replaydelta_dummy_target)
+
+  set(_rd_test_sources
+    tests/test_decimal_and_util.cpp
+    tests/test_diff_and_rules.cpp
+    tests/test_external_process_and_reduce.cpp
+    tests/test_html_and_report.cpp
+    tests/test_genesis_and_tracedesk.cpp
+    tests/test_cli_smoke.cpp
+  )
+  if(REPLAYDELTA_ENABLE_ORDERBOOK)
+    list(APPEND _rd_test_sources tests/test_orderbook_and_recovery.cpp)
+  endif()
+
+  add_executable(replaydelta_tests ${_rd_test_sources})
+  target_include_directories(replaydelta_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+  )
+  target_link_libraries(replaydelta_tests PRIVATE
+    replaydelta_core
+    replaydelta_genesis
+    replaydelta_tracedesk
+    Catch2WithMain
+  )
+  if(REPLAYDELTA_ENABLE_ORDERBOOK)
+    target_link_libraries(replaydelta_tests PRIVATE replaydelta_orderbook)
+  endif()
+  if(REPLAYDELTA_ENABLE_RECOVERY)
+    target_link_libraries(replaydelta_tests PRIVATE replaydelta_recovery)
+  endif()
+  target_compile_definitions(replaydelta_tests PRIVATE
+    "REPLAYDELTA_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
+    "REPLAYDELTA_CLI_PATH=\"$<TARGET_FILE:replaydelta_cli>\""
+    "REPLAYDELTA_DUMMY_PATH=\"$<TARGET_FILE:replaydelta_dummy_target>\""
+    "REPLAYDELTA_HAS_ORDERBOOK=${_rd_has_orderbook}"
+    "REPLAYDELTA_HAS_RECOVERY=${_rd_has_recovery}"
+  )
+  replaydelta_apply_strict_flags(replaydelta_tests)
+
+  add_test(NAME decimal_and_util COMMAND replaydelta_tests "[decimal_util]")
+  add_test(NAME diff_and_rules COMMAND replaydelta_tests "[diff_rules]")
+  add_test(NAME external_process_and_reduce COMMAND replaydelta_tests "[process_reduce]")
+  add_test(NAME html_and_report COMMAND replaydelta_tests "[html_report]")
+  if(REPLAYDELTA_ENABLE_ORDERBOOK)
+    add_test(NAME orderbook_and_recovery COMMAND replaydelta_tests "[orderbook_recovery]")
+  endif()
+  add_test(NAME genesis_and_tracedesk COMMAND replaydelta_tests "[genesis_tracedesk]")
+  add_test(NAME cli_smoke COMMAND replaydelta_tests "[cli_smoke]")
+endif()
