@@ -2,6 +2,12 @@ name: Verify Published Release
 run-name: Verify release ${{ inputs.release_tag }}
 
 on:
+  workflow_call:
+    inputs:
+      release_tag:
+        description: Published release tag
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       release_tag:

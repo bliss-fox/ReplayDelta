@@ -5,6 +5,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      verify_release_tag:
+        description: Verify an existing release without building or publishing
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -12,6 +17,7 @@ permissions:
 jobs:
   verify-version:
     name: Verify Version & Hygiene
+    if: github.event_name != 'workflow_dispatch' || inputs.verify_release_tag == ''
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
@@ -192,6 +198,8 @@ jobs:
     name: Checksums & Publish GitHub Release
     needs: [verify-version, build-and-package]
     runs-on: ubuntu-latest
+    outputs:
+      published_tag: ${{ steps.publish.outputs.tag }}
     permissions:
       contents: write
     steps:
@@ -249,12 +257,29 @@ jobs:
             release_notes.md
 
       - name: Publish GitHub Release on tag push
+        id: publish
         if: needs.verify-version.outputs.is_tag == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.verify-version.outputs.version }}
         run: |
+          set -euo pipefail
           gh release create "${VERSION}" dist/* \
             --title "ReplayDelta ${VERSION}" \
             --notes-file release_notes.md \
             --verify-tag
+          printf 'tag=%s\n' "${VERSION}" >> "${GITHUB_OUTPUT}"
+
+  verify-published-release:
+    name: Verify published downloads
+    needs: publish-release
+    if: >-
+      ${{ !cancelled() && (
+        (github.event_name == 'workflow_dispatch' && inputs.verify_release_tag != '') ||
+        (needs.publish-release.result == 'success' && needs.publish-release.outputs.published_tag != '')
+      ) }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/verify-release.yml
+    with:
+      release_tag: ${{ inputs.verify_release_tag || needs.publish-release.outputs.published_tag }}

@@ -51,10 +51,16 @@ Check version:
 
 ### Verify a Published Package
 
-In GitHub Actions, run **Verify Published Release** on `main` and enter a published tag, or use:
+The **ReplayDelta Release** workflow runs package verification automatically after publishing the GitHub Release. To verify an existing release, run **Verify Published Release** on `main` with its tag.
 
 ```bash
 gh workflow run verify-release.yml --ref main -f release_tag=v0.7.1
+```
+
+You can also exercise the same job from **ReplayDelta Release**. Supply `verify_release_tag` to skip the build and publish jobs.
+
+```bash
+gh workflow run release.yml --ref main -f verify_release_tag=v0.7.1
 ```
 
 The workflow downloads the archive and `SHA256SUMS.txt` on each native runner. It verifies the archive before extraction, checks the installed executable's version and build commit against the tag, and runs the bundled example with an expected `RULE_VIOLATION` (exit `11`).
