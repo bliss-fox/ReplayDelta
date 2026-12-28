@@ -6,6 +6,8 @@
 
 Compare arbitrary JSONL/JSON traces with exact arbitrary-precision tolerances and declarative rules, execute and diff real external commands, minimize failing traces into directly runnable reproductions, inspect interactive single-file HTML diff reports, and verify OrderBook/MCAP/SQLite WAL recovery or Genesis physics revisions through lean plugins on a single unified engine.
 
+[Why should an experiment outlive the tool that ran it? · 为什么实验要能离开原来的工具？](docs/PROJECT_VISION.md)
+
 ---
 
 ## Quick Start (Zero-Setup Native CMake)
