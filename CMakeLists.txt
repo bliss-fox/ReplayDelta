@@ -261,10 +261,12 @@ install(TARGETS replaydelta_cli
 # Package the latest collector sources at install time, including Python-only edits.
 find_package(Python3 3.10 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
+  # These paths are expanded here and parsed again by cmake_install.cmake.
+  # Bracket arguments preserve literal Windows backslashes on the second pass.
   install(CODE "
     execute_process(
-      COMMAND \"${Python3_EXECUTABLE}\" -I -S -B \"${CMAKE_CURRENT_SOURCE_DIR}/integrations/pack.py\"
-              \"${CMAKE_CURRENT_BINARY_DIR}/rdflow.pyz\"
+      COMMAND [==[${Python3_EXECUTABLE}]==] -I -S -B [==[${CMAKE_CURRENT_SOURCE_DIR}/integrations/pack.py]==]
+              [==[${CMAKE_CURRENT_BINARY_DIR}/rdflow.pyz]==]
       COMMAND_ERROR_IS_FATAL ANY
     )")
   install(FILES "${CMAKE_CURRENT_BINARY_DIR}/rdflow.pyz" DESTINATION "${CMAKE_INSTALL_BINDIR}")
