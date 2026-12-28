@@ -4,6 +4,8 @@
 
 Start with the [LangGraph exercise](../integrations/langgraph/README.md) to create and resume real local checkpoints. To review captured examples, only the native binary and files below are required.
 
+For existing logs, [rdflow](../integrations/rdflow/README.md) can map actual inputs, workflow status and separate receiver evidence. An optional public `business_id` next to the case `id` associates a task with a receiver-approved reference. Include it **before** freezing the plan. The report exposes a `triage` summary and a `routes` list with reasons and next steps for both profiles. See [business decisions](decisions.md) for privacy and grouping rules. Each generic case is one task. An approval task can cover multiple branches.
+
 ## Review a candidate, reproduce the decision, check a repair
 
 Run from the repository root. Use fresh output paths on each run. This example uses synthetic data with an independently recorded digest of [plan.json](../cases/approval/plan.json).

@@ -3,6 +3,7 @@
 #include "replaydelta/core/util/sha256.hpp"
 
 #include <map>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -56,6 +57,7 @@ Checks Evaluate(const Json& input, const Json& observed) {
   checks.push_back(Result("effect_count", count_ok ? "PASS" : "FAIL",
                           std::string(approved ? "Expected one, observed " : "Expected none, observed ") +
                           std::to_string(effects->size())));
+  checks.back()["observed_count"] = effects->size();
   if (!approved || receipt.is_null() || effects->empty()) return checks;
   for (const char* key : {"revision", "content_sha256", "recipient"}) {
     bool missing = false;
@@ -81,11 +83,55 @@ Checks Evaluate(const Json& input, const Json& observed) {
   return checks;
 }
 
-// The operator moves a pending task, not an individual branch. Do not recommend
-// either build for the whole task on the strength of just one tested decision.
+static Json EffectCount(const Json& side) {
+  if (!side.is_null()) {
+    for (const auto& check : side.at("checks")) {
+      if (check.contains("observed_count")) return check.at("observed_count");
+    }
+  }
+  return nullptr;
+}
+
+// Reconcile delivery with the receiver before repeating a disputed action.
+// A missing observation is distinct from a verified count of zero.
+static bool Findings(const Json& candidate, bool approved, std::set<std::string>& reasons) {
+  bool reconcile = false;
+  if (candidate.at("status") == "CHANGED") reasons.insert("INPUT_CHANGED");
+  for (const auto& check : candidate.at("checks")) {
+    const auto& id = check.at("id");
+    const auto& status = check.at("status");
+    if (status == "PASS") continue;
+    if (id == "receipt") {
+      reasons.insert("MISSING_RECEIPT");
+    } else if (id == "completion") {
+      reasons.insert(status == "FAIL" ? "WRONG_DECISION" : "UNFINISHED");
+    } else if (id == "effect_count") {
+      if (status == "UNKNOWN") {
+        reasons.insert("UNOBSERVED");
+      } else {
+        reconcile = true;
+        if (!approved) reasons.insert("ACTION_AFTER_REJECTION");
+        else reasons.insert(check.at("observed_count") == 0 ? "MISSING_ACTION" : "EXTRA_ACTIONS");
+      }
+    } else if (status == "UNKNOWN") {
+      reasons.insert("INCOMPLETE_ACTION");
+    } else {
+      reconcile = true;
+      if (id == "revision") reasons.insert("WRONG_REVISION");
+      else if (id == "recipient") reasons.insert("WRONG_RECIPIENT");
+      else reasons.insert("WRONG_CONTENT");
+    }
+  }
+  return reconcile;
+}
+
+// Require evidence for every branch before recommending either build.
 Json Routes(const Json& tasks, const Json& results) {
   struct Group {
     Json context;
+    std::string business_id;
+    std::set<std::string> reasons;
+    bool reconcile = false;
     bool approve = false;
     bool reject = false;
     bool reconfirm = false;
@@ -93,37 +139,62 @@ Json Routes(const Json& tasks, const Json& results) {
     bool failure = false;
     bool old_passed = true;
     Json cases = Json::array();
+    Json branches = Json::array();
   };
   std::map<std::string, size_t> checkpoints;
+  std::set<std::string> references;
   std::vector<Group> groups;
   for (size_t i = 0; i < tasks.size(); ++i) {
-    const auto& input = tasks.at(i).at("input");
+    const auto& task = tasks.at(i);
+    const auto& input = task.at("input");
     const auto& result = results.at(i);
     const auto [it, added] = checkpoints.emplace(Label(input, "checkpoint"), groups.size());
     if (added) groups.emplace_back();
     auto& g = groups[it->second];
     Json context = input;
     context.erase("decision");
-    if (added) g.context = std::move(context);
-    else Require(core::EqualExactJson(g.context, context), "Conflicting inputs for checkpoint");
+    const auto reference = task.value("business_id", std::string{});
+    if (added) {
+      g.context = std::move(context);
+      g.business_id = reference;
+      Require(reference.empty() || references.insert(reference).second,
+              "Same business_id on different checkpoints");
+    } else {
+      Require(core::EqualExactJson(g.context, context), "Conflicting inputs for checkpoint");
+      Require(g.business_id == reference, "Inconsistent business_id for checkpoint");
+    }
     g.cases.push_back(result.at("id"));
-    if (input.at("decision") == "approve") g.approve = true;
+    const bool approved = input.at("decision") == "approve";
+    if (approved) g.approve = true;
     else g.reject = true;
+    const auto& candidate = result.at("candidate");
+    Json branch = {{"case_id", result.at("id")}, {"decision", input.at("decision")},
+                   {"expected_effects", approved ? 1 : 0}, {"observed_effects", EffectCount(candidate)}};
+    if (!result.at("baseline").is_null()) {
+      branch["baseline_effects"] = EffectCount(result.at("baseline"));
+    }
+    g.branches.push_back(std::move(branch));
+    if (Findings(candidate, approved, g.reasons)) g.reconcile = true;
     const auto& action = result.at("disposition");
     if (action == "RECONFIRM") g.reconfirm = true;
     if (action == "NEED_EVIDENCE") g.insufficient = true;
-    if (result.at("candidate").at("status") == "FAIL") g.failure = true;
+    if (candidate.at("status") == "FAIL") g.failure = true;
     const auto& relation = result.at("relation");
     if (relation != "BOTH_PASS" && relation != "REGRESSION") g.old_passed = false;
   }
   Json routes = Json::array();
-  for (const auto& g : groups) {
+  for (auto& g : groups) {
     const bool both = g.approve && g.reject;
     const char* action = "ELIGIBLE";
     if (g.reconfirm) action = "RECONFIRM";
     else if (g.insufficient || !both) action = "NEED_EVIDENCE";
     else if (g.failure) action = g.old_passed ? "KEEP_BASELINE" : "HOLD";
-    routes.push_back({{"cases",g.cases},{"both_decisions",both},{"disposition",action}});
+    if (!both) g.reasons.insert("MISSING_BRANCH");
+    if (g.insufficient) g.reasons.insert("INCOMPLETE_EVIDENCE");
+    Json route = {{"cases", std::move(g.cases)}, {"both_decisions", both}, {"disposition", action},
+                  {"branches", std::move(g.branches)}, {"reconcile", g.reconcile}, {"reasons", g.reasons}};
+    if (!g.business_id.empty()) route["business_id"] = g.business_id;
+    routes.push_back(std::move(route));
   }
   return routes;
 }

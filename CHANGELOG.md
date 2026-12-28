@@ -2,7 +2,14 @@
 
 All notable changes to ReplayDelta are documented in this file.
 
-## [v0.8.0] - Unreleased
+## [v0.9.0] - Unreleased
+
+- Added optional standard-library `rdflow` collectors for file changes, archived tool or HTTP receipts and SQLite snapshots, plus a frozen mapping example.
+- Added single-action tool approvals and controlled crash recovery to the LangGraph integration.
+- Extended `rd.acceptance.v1` with optional public business references, task-level next steps, branch counts and bounded mismatch locations. Existing verifier exit codes are unchanged.
+- Published [five workflow trials](examples/workflows/README.md) and [scope and comparison results](docs/workflow-study.md).
+
+## [v0.8.0] - Untagged
 
 - Added `verify` with receiver-pinned plans, exact generic checks, approval decisions, optional baseline analysis and offline re-evaluation of explicit evidence bundles.
 - Added a bilingual offline acceptance report with case findings and pending-task recommendations. Existing `rd.report.v2` comparisons and TraceDesk exports retain their contracts.

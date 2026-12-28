@@ -17,7 +17,7 @@ Create a focused feature branch from `main` for substantive changes; keep diffs 
 
 - Read [README.md](README.md) and [docs/design.md](docs/design.md) for current CLI commands, exit codes, and `rd.report.v2` contracts.
 - Keep `src/core/` strictly domain-agnostic. Domain logic belongs in `src/adapters/orderbook/`, `src/recovery/`, `src/adapters/genesis/`, or `src/protocols/tracedesk/`.
-- Keep independent acceptance in `src/acceptance/`, approval policy in `src/adapters/approval/` and optional workflow collection in `integrations/langgraph/`. See [the acceptance contract](docs/acceptance.md). Include the `independent_acceptance` suite and exercise the optional adapter when changing workflow behavior.
+- Keep independent acceptance in `src/acceptance/`, approval policy in `src/adapters/approval/` and optional collection in `integrations/rdflow/` and `integrations/langgraph/`. See [the acceptance contract](docs/acceptance.md). Include `independent_acceptance` and exercise the optional adapters when changing workflow behavior. Set `REPLAYDELTA_EXE` to the absolute built binary, run `python -B -m unittest discover -s tests -v` from `integrations/` and run the [LangGraph tests](integrations/langgraph/README.md) with their dependencies.
 - Build natively with standard CMake (no Python wrapper scripts required):
 
 ```bash

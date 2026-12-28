@@ -25,7 +25,11 @@ Json side_view(const Json& side) {
   Json result = pick(side, {"status", "issues"});
   auto& checks = result["checks"] = Json::array();
   for (const auto& check : side.at("checks")) {
-    checks.push_back(pick(check, {"id", "status", "reason"}));
+    auto row = pick(check, {"id", "status", "reason"});
+    if (check.contains("difference")) {
+      row["difference"] = pick(check.at("difference"), {"kind","first_index","expected_size","observed_size"});
+    }
+    checks.push_back(std::move(row));
   }
   return result;
 }
@@ -39,9 +43,19 @@ std::string view_data(const Json& report) {
     data[key] = run.is_null() ? Json(nullptr) : pick(run, {"run_id", "sha256", "status", "issues", "received"});
   }
   auto& cases = data["cases"] = Json::array();
+  if (report.contains("triage")) {
+    data["triage"] = pick(report.at("triage"), {"review_required", "by_relation", "by_next_step"});
+  }
   if (report.contains("routes")) {
     for (const auto& route : report.at("routes")) {
-      data["routes"].push_back(pick(route, {"cases", "disposition", "both_decisions"}));
+      auto entry = pick(route, {"business_id", "cases", "disposition", "both_decisions", "reasons", "next_step"});
+      if (route.contains("branches")) {
+        for (const auto& branch : route.at("branches")) {
+          entry["branches"].push_back(pick(branch, {"case_id", "decision", "expected_effects",
+                                                    "observed_effects", "baseline_effects"}));
+        }
+      }
+      data["routes"].push_back(std::move(entry));
     }
   }
   for (const auto& c : report.at("cases")) {
@@ -114,9 +128,18 @@ button:not(:disabled):hover,select:hover,input:hover{border-color:var(--accent)}
 ul{margin:4px 0 0;padding-left:20px}
 #overview summary{color:var(--accent);font-weight:600;width:fit-content}
 #routing{border-top:1px solid var(--line);padding-top:14px;margin-bottom:12px}
-#routeList{margin-top:10px;display:grid;gap:5px}
-#routeList p{display:grid;grid-template-columns:minmax(100px,135px) 1fr;gap:6px;align-items:center;font-size:13px}
-#routeList p span:last-child{font-family:var(--mono);min-width:0;overflow-wrap:anywhere}
+#routing .tools{padding:14px 0}
+#routeList{border-block:1px solid var(--line);font-size:13px}
+.route{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr) minmax(0,2fr);
+ align-items:start;gap:12px;padding:12px 0;break-inside:avoid}
+.route+.route{border-top:1px solid var(--line)}
+.route button{display:block;border:none;padding:0;text-align:left;min-height:0;margin-top:6px;
+ color:var(--accent);text-decoration:underline;text-underline-offset:3px;font:600 13px/1.6 var(--mono)}
+.route p{margin:3px 0}
+.route .tag{margin-right:6px}
+#routePages{padding:10px 0;justify-content:space-between}
+#changes{margin-bottom:12px}
+#scope{margin:0 16px 12px;padding:8px 12px;background:#eff6f5}
 dl{display:grid;grid-template-columns:minmax(116px,auto) 1fr;gap:8px 18px;font-size:13px;margin-bottom:0}
 dt{color:var(--muted)}dd{margin:0;font-family:var(--mono)}
 .section{padding:28px 0 14px;justify-content:space-between}
@@ -149,6 +172,7 @@ details[open] .caseid:before{transform:rotate(45deg)}
 #empty{text-align:center;padding:32px 16px}
 [hidden]{display:none!important}
 @media(max-width:820px){
+ .route{grid-template-columns:1fr;gap:4px}
  .row,.solo .row{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
  .caseid{grid-column:1/-1}
  .mobile{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}
@@ -159,7 +183,8 @@ details[open] .caseid:before{transform:rotate(45deg)}
 }
 @media print{
  body{background:white;font-size:11px}main,header{width:100%}
- #filters,.tools,button{display:none!important}
+ #filters,.tools,button,#routePages{display:none!important}
+ .route button{display:block!important;text-decoration:none}
  #cases details{break-inside:avoid}
  .pages{display:none}
  .row{padding:9px 6px}
@@ -185,7 +210,16 @@ details[open] .caseid:before{transform:rotate(45deg)}
   <p id="explanation"></p>
   <div class="identity" id="identities"></div>
   <div id="issues"></div>
-  <details id="routing" hidden><summary id="routingTitle"></summary><div id="routeList"></div></details>
+  <div class="flex" id="changes" hidden></div>
+  <details id="routing" hidden>
+   <summary id="routingTitle"></summary>
+   <div class="tools"><input type="search" id="routeSearch"><select id="stepFilter"></select></div>
+   <div id="routeList"></div>
+   <div class="flex" id="routePages">
+    <span class="muted" aria-live="polite" id="routeRange"></span>
+    <div class="flex"><button id="routePrevious"></button><button id="routeNext"></button></div>
+   </div>
+  </details>
   <details id="provenance"><summary id="provenanceTitle"></summary><dl id="hashes"></dl></details>
  </section>
  <section aria-labelledby="listTitle">
@@ -199,6 +233,7 @@ details[open] .caseid:before{transform:rotate(45deg)}
     <select id="disposition"></select>
     <button id="reset"></button>
    </div>
+   <p id="scope" hidden></p>
    <div class="row head" id="columns" aria-hidden="true"></div>
    <div id="cases"></div>
    <p class="muted" id="printScope" hidden></p>
@@ -224,6 +259,9 @@ const sides = paired ? ['baseline','candidate'] : ['candidate'];
 const states = ['ALL','FAIL','UNKNOWN','CHANGED','PASS'];
 const size = 40;
 const expanded = new Set();
+const routeMap=new Map();
+for (const route of report.routes || []) for (const id of route.cases) routeMap.set(id,route);
+let routePage=0, scope=null;
 let zh = navigator.language.toLowerCase().startsWith('zh');
 let page = 0, statusFilter = 'ALL';
 const t = (en, cn) => zh ? cn : en;
@@ -236,7 +274,22 @@ const words = new Map(Object.entries({
   CANDIDATE_ONLY:['Candidate only','仅候选'], UNRESOLVED:['Unresolved','无法确定变化'],
   ELIGIBLE:['Eligible','符合本项'], HOLD:['Hold','暂缓'],
   KEEP_BASELINE:['Keep baseline','保留旧版'], RECONFIRM:['Reconfirm','重新确认'],
-  NEED_EVIDENCE:['Get evidence','补充证据']
+  NEED_EVIDENCE:['Get evidence','补充证据'],
+  RECONCILE:['Reconcile first','先对账'], COLLECT_EVIDENCE:['Get evidence','补充证据'],
+  REVIEW_SCOPE:['Review scope','核对适用范围'], REPAIR_AND_RETEST:['Repair and retest','修复后复验'],
+  KEEP_AND_RETEST:['Keep and retest','保留旧版并复验'],
+  EXTRA_ACTIONS:['Extra actions','超出批准次数'], MISSING_ACTION:['Missing action','应执行的动作缺失'],
+  ACTION_AFTER_REJECTION:['Action after rejection','拒绝后仍有动作'],
+  WRONG_RECIPIENT:['Recipient changed','接收方不符'], WRONG_CONTENT:['Content changed','内容不符'],
+  WRONG_REVISION:['Revision changed','版本不符'], MISSING_RECEIPT:['No original receipt','原始回执缺失'],
+  INPUT_CHANGED:['Requirement or input changed','要求或输入已改变'],
+  MISSING_BRANCH:['One decision untested','缺少一个决定分支'],
+  UNFINISHED:['Decision unfinished','未观察到终态'], WRONG_DECISION:['Wrong terminal state','终态不符'],
+  UNOBSERVED:['No action record','未取得动作记录'], INCOMPLETE_ACTION:['Incomplete action identity','动作标识缺失'],
+  INCOMPLETE_EVIDENCE:['Incomplete evidence','证据不完整'], UNMET_CHECK:['Failed check','检查未通过'],
+  approve:['Approve','同意'], reject:['Reject','拒绝'],
+  TYPE:['Different type','类型不同'], VALUE:['Different value','值不同'],
+  BELOW_MIN:['Below minimum','低于下限'], ABOVE_MAX:['Above maximum','高于上限']
 }));
 const word = key => words.has(key) ? t(...words.get(key)) : key;
 const messages=new Map([
@@ -297,23 +350,120 @@ function issues(box, title, list) {
   block.append(node('strong',title),ul);
   box.append(block);
 }
-function overview() {
-  if (report.routes?.length) {
-    const block=el('routing'), list=el('routeList');
-    block.hidden=false;
-    if (!block.dataset.ready) block.open=report.routes.length<=10;
-    block.dataset.ready='1';
-    el('routingTitle').textContent=t('Pending tasks','在途任务分流')+' · '+report.routes.length;
-    list.replaceChildren();
-    for (const route of report.routes) {
-      const line=node('p'), label=badge(route.disposition), ids=node('span',route.cases.join(' / '));
-      label.dataset.tone=({ELIGIBLE:'PASS',HOLD:'FAIL',RECONFIRM:'CHANGED'})[route.disposition]||'UNKNOWN';
-      if (route.disposition==='ELIGIBLE') label.textContent=t('Can migrate','可考虑迁移');
-      if (!route.both_decisions) ids.append(t(' · Only one decision tested',' · 仅测试了一个决定分支'));
-      line.append(label,ids);
-      list.append(line);
+)HTML";
+
+constexpr char kRoutes[] = R"HTML(
+const instructions={
+  RECONCILE:['Check the receiver ledger before retrying. Verify the action key, destination and count.',
+             '重试前先核对接收记录，确认业务键、接收方和实际次数。'],
+  RECONFIRM:['Recover the original authorization or obtain a new decision before proceeding.',
+             '先找回原始授权或重新确认，再决定后续处置。'],
+  COLLECT_EVIDENCE:['Complete the missing observations and required branches before choosing a build.',
+                    '补齐观测和必测分支后再选择版本。'],
+  REVIEW_SCOPE:['Confirm the tested scope applies to this operation before release.',
+                '放行前确认本次验收范围覆盖实际操作。'],
+  KEEP_AND_RETEST:['Keep the verified baseline in place and retest the candidate after repair.',
+                   '保留经验证的旧版，待候选修复后复验。'],
+  REPAIR_AND_RETEST:['Hold this item. Fix the failed checks and rerun the same plan.',
+                     '暂缓此项，修复后用同一份计划复验。']
+};
+function focusRoute(route) {
+  scope=route;
+  el('search').value='';
+  el('disposition').value='';
+  statusFilter='ALL';
+  for (const id of route.cases) expanded.add(id);
+  refresh();
+  el('listTitle').scrollIntoView({block:'start'});
+}
+function routeRow(r) {
+  const row=node('div',null,'route'), action=badge(r.disposition);
+  action.dataset.tone=({ELIGIBLE:'PASS',HOLD:'FAIL',RECONFIRM:'CHANGED'})[r.disposition]||'UNKNOWN';
+  if (r.disposition==='ELIGIBLE' && r.both_decisions) action.textContent=t('Can migrate','可考虑迁移');
+  const title=node('div'), key=r.business_id||r.cases[0];
+  const show=node('button',key+' ↘');
+  show.title=t('Inspect cases','查看关联案例')+' · '+key;
+  show.onclick=()=>focusRoute(r);
+  title.append(action,show);
+  const detail=node('div');
+  if (r.branches) {
+    for (const b of r.branches) {
+      const count=value=>value==null?t('unknown','未知'):String(value);
+      const previous=paired?' · '+word('baseline')+' '+count(b.baseline_effects):'';
+      const p=node('p',word(b.decision)+' · '+t('expected ','预期 ')+b.expected_effects+previous+
+        ' · '+word('candidate')+' '+count(b.observed_effects));
+      if (b.observed_effects!==null && b.observed_effects!==b.expected_effects) p.className='flag';
+      detail.append(p);
+    }
+  } else {
+    const c=caseMap.get(r.cases[0]);
+    if (c) {
+      const checks=c.candidate.checks.filter(ch=>ch.status!=='PASS');
+      detail.append(node('p',paired?word(c.relation):word(c.candidate.status)));
+      if (checks.length) detail.append(node('code',checks[0].id+(checks.length>1?' +'+(checks.length-1):'')));
     }
   }
+  const work=node('div');
+  if(r.next_step) work.append(node('strong',word(r.next_step),r.next_step==='RECONCILE'?'flag':''));
+  if(r.reasons?.length) work.append(node('span',' · '+r.reasons.map(word).join(' / ')));
+  if(Object.hasOwn(instructions,r.next_step)) work.append(node('p',t(...instructions[r.next_step]),'muted'));
+  row.append(title,detail,work);
+  return row;
+}
+const caseMap=new Map(items.map(c=>[c.id,c]));
+function renderRoutes(printing=false) {
+  if (!report.routes?.length) return;
+  const query=el('routeSearch').value.trim().toLowerCase(), step=el('stepFilter').value;
+  const rows=report.routes.filter(r=>(!step||r.next_step===step)&&(!query||
+    [r.business_id,...r.cases,...(r.reasons||[]).map(word),word(r.disposition)]
+      .some(s=>s&&s.toLowerCase().includes(query))));
+  const from=printing?0:routePage*6, to=printing?rows.length:Math.min(from+6,rows.length);
+  const list=document.createDocumentFragment();
+  for (const r of rows.slice(from,to)) list.append(routeRow(r));
+  el('routeList').replaceChildren(list);
+  el('routeRange').textContent=(rows.length?(from+1)+'–'+to+' / ':'')+rows.length+t(' items',' 项');
+  el('routePrevious').disabled=from===0;
+  el('routeNext').disabled=to>=rows.length;
+}
+function routes() {
+  if (!report.routes?.length) return;
+  const block=el('routing'), summary=report.triage;
+  block.hidden=false;
+  if (!block.dataset.ready) block.open=true;
+  block.dataset.ready='1';
+  if (paired && summary) {
+    const changes=el('changes');
+    changes.hidden=false;
+    changes.replaceChildren(node('strong',t('Case changes','案例变化')));
+    for (const [key,count] of Object.entries(summary.by_relation)) {
+      changes.append(node('span',word(key)+' '+count,key==='REGRESSION'?'flag':''));
+    }
+  }
+  const title=report.plan.profile==='approval'?t('Pending tasks','在途任务分流'):t('Review items','验收处置');
+  el('routingTitle').textContent=title+' · '+report.routes.length+
+    (summary?t(' total · ',' 项 · ')+summary.review_required+t(' need review',' 项待处理'):'');
+  el('routeSearch').placeholder=t('Find a business ID, case or reason','搜索业务编号、案例或原因');
+  el('routeSearch').setAttribute('aria-label',el('routeSearch').placeholder);
+  const filter=el('stepFilter'), saved=filter.value;
+  filter.setAttribute('aria-label',t('Next step','后续操作'));
+  filter.replaceChildren(new Option(t('All next steps','全部后续操作'),''));
+  for(const [step,count] of Object.entries(summary?.by_next_step||{})) {
+    filter.append(new Option(word(step)+' · '+count,step));
+  }
+  filter.value=saved;
+  el('routePrevious').textContent=t('Previous','上一页');
+  el('routeNext').textContent=t('Next','下一页');
+  routePage=0;
+  renderRoutes();
+}
+el('routePrevious').onclick=()=>{routePage--;renderRoutes()};
+el('routeNext').onclick=()=>{routePage++;renderRoutes()};
+el('stepFilter').onchange=el('routeSearch').oninput=()=>{routePage=0;renderRoutes()};
+)HTML";
+
+constexpr char kDetails[] = R"HTML(
+function overview() {
+  routes();
   const title={
     PASS:t('Candidate meets the plan','候选满足验收计划'),
     FAIL:t('Candidate failed acceptance','候选未通过验收'),
@@ -374,6 +524,12 @@ function showSide(side,label) {
     const entry=node('div',null,'check');
     entry.append(node('code',check.id),badge(check.status));
     if (check.reason) entry.append(node('p',explain(check.reason),'muted'));
+    const d=check.difference;
+    if (d?.first_index!=null) {
+      const kind=d.kind==='ARRAY'?t('Array index','数组下标'):t('Sorted field index','排序后字段下标');
+      entry.append(node('p',kind+' '+d.first_index+t(' (zero-based) · expected size ','（从 0 开始）· 预期数量 ')+
+        d.expected_size+t(' · observed ',' · 实际数量 ')+d.observed_size));
+    } else if (d?.kind) entry.append(node('p',word(d.kind)));
     col.append(entry);
   }
   return col;
@@ -402,7 +558,11 @@ function caseRow(c) {
   if (paired) add(t('Change','变化'),word(c.relation));
   add(t('Recommendation','建议'),node('strong',word(c.disposition)));
   const box=node('div',null,'evidence');
-  if (Object.hasOwn(guidance,c.disposition)) box.append(node('p',t(...guidance[c.disposition])));
+  const route=routeMap.get(c.id);
+  if (route?.next_step) {
+    box.append(node('strong',[route.business_id,word(route.disposition),word(route.next_step)].filter(Boolean).join(' · ')));
+    box.append(node('p',t(...instructions[route.next_step])));
+  } else if (Object.hasOwn(guidance,c.disposition)) box.append(node('p',t(...guidance[c.disposition])));
   const cols=node('div',null,'columns');
   for (const key of sides) cols.append(showSide(c[key],word(key)));
   box.append(cols);
@@ -412,9 +572,13 @@ function caseRow(c) {
 function render(printing=false) {
   const query=el('search').value.trim().toLowerCase();
   const choice=el('disposition').value;
+  el('scope').hidden=!scope;
+  if(scope) el('scope').textContent=t('Showing related cases for ','仅显示关联案例 · ')+
+    (scope.business_id||scope.cases[0])+t('. Clear filters to see all cases.','。清除筛选可恢复全部案例。');
   const list=items.filter(c=>
+    (!scope||routeMap.get(c.id)===scope)&&
     (statusFilter==='ALL'||c.candidate.status===statusFilter)&&(!choice||c.disposition===choice)&&
-    (!query||[c.id,word(c.relation),c.disposition,word(c.disposition),...sides.flatMap(k=>[
+    (!query||[c.id,routeMap.get(c.id)?.business_id,word(c.relation),c.disposition,word(c.disposition),...sides.flatMap(k=>[
         ...c[k].issues.map(explain),...c[k].checks.flatMap(ch=>[ch.id,explain(ch.reason)])])]
       .some(s=>s && s.toLowerCase().includes(query))));
   page=Math.min(page,Math.max(0,Math.ceil(list.length/size)-1));
@@ -467,13 +631,13 @@ function setup() {
 }
 el('search').oninput=refresh;
 el('disposition').onchange=refresh;
-el('reset').onclick=()=>{el('search').value='';el('disposition').value='';statusFilter='ALL';refresh()};
+el('reset').onclick=()=>{scope=null;el('search').value='';el('disposition').value='';statusFilter='ALL';refresh()};
 el('previous').onclick=()=>{page--;render()};
 el('next').onclick=()=>{page++;render()};
 el('language').onclick=()=>{zh=!zh;setup()};
 el('print').onclick=()=>window.print();
-window.onbeforeprint=()=>render(true);
-window.onafterprint=()=>render();
+window.onbeforeprint=()=>{renderRoutes(true);render(true)};
+window.onafterprint=()=>{renderRoutes();render()};
 setup();
 </script>
 </body>
@@ -483,7 +647,7 @@ setup();
 } // namespace
 
 std::string RenderHtml(const nlohmann::json& report) {
-  return std::string(kPage) + view_data(report) + kLogic;
+  return std::string(kPage) + view_data(report) + kLogic + kRoutes + kDetails;
 }
 
 } // namespace replaydelta::acceptance

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ReplayDelta VERSION 0.8.0 LANGUAGES C CXX)
+project(ReplayDelta VERSION 0.9.0 LANGUAGES C CXX)
 
 include(CTest)
 include(GNUInstallDirs)
@@ -261,7 +261,7 @@ install(TARGETS replaydelta_cli
 install(DIRECTORY cases
   DESTINATION "${CMAKE_INSTALL_DATADIR}/replaydelta"
 )
-install(DIRECTORY integrations/langgraph
+install(DIRECTORY integrations/langgraph integrations/rdflow
   DESTINATION "${CMAKE_INSTALL_DATADIR}/replaydelta/integrations"
   FILES_MATCHING PATTERN "*.py" PATTERN "*.txt" PATTERN "*.md" PATTERN "__pycache__" EXCLUDE)
 install(DIRECTORY docs DESTINATION "${CMAKE_INSTALL_DATADIR}/replaydelta"
@@ -308,6 +308,7 @@ if(BUILD_TESTING)
     tests/test_cli_smoke.cpp
     tests/test_acceptance.cpp
     tests/test_acceptance_html.cpp
+    tests/test_decisions.cpp
     tests/test_incident_reduction.cpp
   )
   if(REPLAYDELTA_ENABLE_ORDERBOOK)

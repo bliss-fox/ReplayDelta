@@ -1,0 +1,21 @@
+{
+  "schema_version": "rd.mapping.v1",
+  "id": "/case_id",
+  "input": "/request",
+  "observed": {
+    "status": "/result/state"
+  },
+  "statuses": {
+    "sent": "done",
+    "refused": "declined"
+  },
+  "receipts": {
+    "kind": "http",
+    "fields": {
+      "committed": "/committed",
+      "revision": "/revision",
+      "recipient": "/recipient",
+      "content_sha256": "/content_sha256"
+    }
+  }
+}

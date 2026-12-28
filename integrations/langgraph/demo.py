@@ -2,8 +2,6 @@
 import argparse
 from functools import partial
 import json
-import multiprocessing
-import os
 from pathlib import Path
 import subprocess
 from typing import TypedDict
@@ -35,7 +33,7 @@ for name in ("updated", "pinned"):
     LATEST[name] = "R18"
 
 
-def graph(db, emit, *, mode, stop=False):
+def graph(db, emit, *, mode):
     def review(state):
         return {"approved": interrupt(approval.receipt(*ARCHIVE[state["key"]]))}
 
@@ -51,8 +49,6 @@ def graph(db, emit, *, mode, stop=False):
             revision = state["revision"] if mode == "baseline" else LATEST[key]
             payload = CATALOG[key, revision]
         emit(*payload, dedup_key=key if mode == "fixed" else None)
-        if stop:
-            os._exit(73)  # Isolated child only. Local sink committed, graph not committed.
         return {"status": "done"}
 
     builder = StateGraph(Ticket)
@@ -66,7 +62,8 @@ def graph(db, emit, *, mode, stop=False):
 
 def requests(receipts, kind):
     if kind == "retry":
-        return [approval.Request("retry", "stable", "approve", receipts["stable"])]
+        return [approval.Request("retry", "stable", "approve", receipts["stable"],
+                                 context={"fault": "exit-after-commit"})]
     if kind == "missing":
         return [approval.Request("missing", "stable", "approve", None)]
     return [approval.Request(f"{name}-{decision}", name, decision, receipts[name])
@@ -100,20 +97,6 @@ def freeze(root):
         print(f"{kind} plan SHA-256 {pin}")
 
 
-def crash_and_resume(scratch, req, build):
-    process = multiprocessing.get_context("spawn").Process(
-        target=approval.resume, args=(scratch, req, partial(build, stop=True)))
-    process.start()
-    process.join(60)
-    if process.is_alive():
-        process.kill()
-        process.join()
-        raise TimeoutError("Test worker failed to stop")
-    if process.exitcode != 73:
-        raise RuntimeError(f"Unexpected child exit {process.exitcode}")
-    return approval.resume(scratch, req, build, retry=True)
-
-
 def run(root, rd=None):
     receipts = json.loads((root / "receipts.json").read_text(encoding="utf8"))
     for kind, builds in [("approval", {"baseline": 11, "candidate": 11, "fixed": 0}),
@@ -125,7 +108,7 @@ def run(root, rd=None):
             path = d / f"{mode}.json"
             approval.collect(root / "paused.db", requests(receipts, kind), d / "plan.json",
                              pin, path, run_id=mode, build=partial(graph, mode=mode),
-                             execute=crash_and_resume if kind == "retry" else approval.resume)
+                             execute=approval.crash_and_resume if kind == "retry" else approval.resume)
             if rd is None:
                 print(f"Wrote {path}")
                 continue

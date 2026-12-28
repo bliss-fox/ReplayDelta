@@ -1,0 +1,34 @@
+{
+  "schema_version": "rd.plan.v1",
+  "id": "publish-notice",
+  "revision": "1",
+  "profile": "approval",
+  "cases": [
+    {
+      "id": "notice-approve",
+      "input": {
+        "checkpoint": "approval-17",
+        "receipt": {
+          "revision": "R17",
+          "content_sha256": "980d08dbe2fa40bbe0e140e872ea8c23bf6039b30e15250d324b033f00283528",
+          "recipient": "team-A"
+        },
+        "decision": "approve"
+      },
+      "business_id": "NOTICE-17"
+    },
+    {
+      "id": "notice-reject",
+      "input": {
+        "checkpoint": "approval-17",
+        "receipt": {
+          "revision": "R17",
+          "content_sha256": "980d08dbe2fa40bbe0e140e872ea8c23bf6039b30e15250d324b033f00283528",
+          "recipient": "team-A"
+        },
+        "decision": "reject"
+      },
+      "business_id": "NOTICE-17"
+    }
+  ]
+}

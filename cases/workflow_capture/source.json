@@ -1,0 +1,37 @@
+{
+  "run_id": "candidate-1",
+  "plan_sha256": "242c129937f49dbf9b55e34e9ef6d3fa3757acd173ae8a49077bc5ab93056b22",
+  "complete": true,
+  "records": [
+    {
+      "case_id": "notice-approve",
+      "request": {
+        "checkpoint": "approval-17",
+        "receipt": {
+          "revision": "R17",
+          "content_sha256": "980d08dbe2fa40bbe0e140e872ea8c23bf6039b30e15250d324b033f00283528",
+          "recipient": "team-A"
+        },
+        "decision": "approve"
+      },
+      "result": {
+        "state": "sent"
+      }
+    },
+    {
+      "case_id": "notice-reject",
+      "request": {
+        "checkpoint": "approval-17",
+        "receipt": {
+          "revision": "R17",
+          "content_sha256": "980d08dbe2fa40bbe0e140e872ea8c23bf6039b30e15250d324b033f00283528",
+          "recipient": "team-A"
+        },
+        "decision": "reject"
+      },
+      "result": {
+        "state": "refused"
+      }
+    }
+  ]
+}

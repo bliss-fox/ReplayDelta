@@ -67,9 +67,39 @@ collect("backup.db", cases, "plan.json", pin, "candidate.json",
         run_id="release-2", build=build)
 ```
 
-Repeat `collect` with another trusted factory and a fresh file for each baseline or repair. Case order must match the plan. The graph should expect a Boolean resume value and return a terminal `status` of `done` or `declined`. Unfinished work stays pending. The sink computes a content digest from the bytes supplied to the action. Optional `dedup_key=` models a receiver supporting a unique key per logical effect. Use it only when that guarantee exists downstream. The test cannot prove delivery or exactly-once behavior on a real network.
+Repeat `collect` with another trusted factory and a fresh file for each baseline or repair. Case order must match the plan. The default graph expects a Boolean resume value and returns a terminal `status` of `done` or `declined`. Unfinished work stays pending. The sink computes a content digest from the bytes supplied to the action. Optional `dedup_key=` models a receiver supporting a unique key per logical effect. Use it only when that guarantee exists downstream. The test cannot prove delivery or exactly-once behavior on a real network.
 
 The adapter disables tracing during replay. It does **not** sandbox Python code or guarantee that a factory routes every action through the test sink. Only use trusted snapshots and offline factories with live model calls, network tools, credentials and other effects removed. Run in an isolated environment. If independent observation is unavailable, withhold acceptance. Copies are per case, suitable for selected approvals rather than a large production database.
+
+## Review one tool call in a decisions batch
+
+`ToolApproval` supports the single-action LangChain interrupt used by Deep Agents. The adapter sends `{"decisions":[{"type":"approve"}]}` or its rejection equivalent. Use the original call ID, name and receipt from the approval boundary. This example uses a CRM tool with a single title argument. Here the destination is the tool and the revision is its contract version. Adapt the receipt to include all business-critical arguments in your workflow.
+
+```python
+from approval import Request, ToolApproval, collect, freeze, receipt
+
+def decode(payload):
+    [action] = payload["action_requests"]
+    return receipt("crm-v1", action["args"]["title"].encode(), action["name"])
+
+tool = ToolApproval("create_customer_request", original_call_id)
+cases = [Request("crm-" + decision, thread_id, decision, original_receipt,
+                 tool=tool, context={"on_approve": "normal"}, business_id="CRM-01")
+         for decision in ("approve", "reject")]
+pin = freeze("backup.db", cases, "plan.json", plan_id="crm", revision="1", decode=decode)
+collect("backup.db", cases, "plan.json", pin, "candidate.json",
+        run_id="candidate", build=build, decode=decode)
+```
+
+- The tool name, call ID and optional JSON `context` are frozen in the case input. On delta checkpoints the raw SQLite tuple may omit messages. Before dispatch the adapter checks the reconstructed graph state for one matching pending call. Multi-action batches, edits and direct responses are outside this profile.
+- One matching successful `ToolMessage` signals completion. A structured LangChain rejection notification signals refusal. Other errors, ambiguous results and missing messages remain pending. The verifier still checks the independently committed actions. The adapter imports no Deep Agents code. Run collection inside the graph's own compatible environment. The demo pins are only for the demo.
+- Optional `business_id` is **public** and goes in the plan only. Use an opaque alias beginning with an ASCII letter or digit, up to 64 characters with letters, digits, dots, underscores and hyphens. All branches at one checkpoint need the same alias, tool, receipt and context.
+
+## Test restart after a committed action
+
+Freeze a separate plan for the fault condition, e.g. `context={"on_approve":"exit-after-commit"}` on both branches. Pass `execute=approval.crash_and_resume` to `collect` for that plan. On approval a spawned worker exits immediately after one committed observation. The adapter checks the committed count, then resumes the same private checkpoint without submitting the decision again. Rejection runs normally. Compare two builds under the same condition. Context binds the declaration, while the experimenter is responsible for exercising that condition.
+
+Use an importable, picklable factory and a guarded `if __name__ == "__main__":` entry point for the process trial. See [demo.py](demo.py). The graph must checkpoint approval separately before entering the action. The optional `audit={}` argument to `resume` or `crash_and_resume` records diagnostics in that dictionary. It can contain private tool responses. Keep it local. These diagnostics are omitted from exported evidence by default.
 
 ## Tests
 

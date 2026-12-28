@@ -8,6 +8,10 @@
 
 **升级后，昨天的审批单还能交给新版处理吗？** 保存审批人当时看到的内容，在隔离副本上分别试跑同意和拒绝，再核对本地实际收件记录。可直接使用仓库内的示例验证分流结果，无需 Genesis、模型或在线服务。
 
+Have a run export already? [Map fields and receiver records](integrations/rdflow/README.md) with Python's standard library, then [review cases by business reference](docs/decisions.md). See the [five-project comparison](docs/workflow-study.md) and [runnable probes](examples/workflows/README.md).
+
+已有运行记录时，可以[配置字段与收件记录](integrations/rdflow/README.md)，再[按业务单查看处理建议](docs/decisions.md)。参阅[五个项目的接入对照](docs/workflow-study.md)与[复跑指南](examples/workflows/README.md)。
+
 Compare arbitrary JSONL/JSON traces with exact arbitrary-precision tolerances and declarative rules, execute and diff real external commands, minimize failing traces into directly runnable reproductions, inspect interactive single-file HTML diff reports, and verify OrderBook/MCAP/SQLite WAL recovery or Genesis physics revisions through lean plugins on a single unified engine.
 
 [Why should an experiment outlive the tool that ran it? · 为什么实验要能离开原来的工具？](docs/PROJECT_VISION.md)

@@ -82,6 +82,28 @@ static const Json* Lookup(const Json& observed, const Json::json_pointer& pointe
   }
 }
 
+// A check id and a single ordinal localize a mismatch without exposing a key,
+// path or value from either party. Work at the comparison root only.
+static Json Difference(const Json& expected, const Json& observed) {
+  if (expected.type() != observed.type() &&
+      !(core::IsJsonNumber(expected) && core::IsJsonNumber(observed))) {
+    return {{"kind", "TYPE"}};
+  }
+  if (!expected.is_structured()) return {{"kind", "VALUE"}};
+  auto left = expected.begin();
+  auto right = observed.begin();
+  size_t index = 0;
+  while (left != expected.end() && right != observed.end()) {
+    if ((expected.is_object() && left.key() != right.key()) ||
+        !core::EqualExactJson(*left, *right)) break;
+    ++left;
+    ++right;
+    ++index;
+  }
+  return {{"kind", expected.is_array() ? "ARRAY" : "OBJECT"}, {"first_index", index},
+          {"expected_size", expected.size()}, {"observed_size", observed.size()}};
+}
+
 Checks EvaluateChecks(const Json& checks, const Json& observed) {
   Checks results;
   for (const auto& spec : checks) {
@@ -96,6 +118,7 @@ Checks EvaluateChecks(const Json& checks, const Json& observed) {
     if (spec.contains("equals")) {
       const bool ok = core::EqualExactJson(value, spec.at("equals"));
       results.push_back(Result(id, ok ? "PASS" : "FAIL", ok ? "Equal" : "Unexpected value"));
+      if (!ok) results.back()["difference"] = Difference(spec.at("equals"), value);
     } else if (!core::IsJsonNumber(value)) {
       results.push_back(Result(id, "UNKNOWN", "Numeric observation required"));
     } else {
@@ -110,6 +133,11 @@ Checks EvaluateChecks(const Json& checks, const Json& observed) {
       stream.records.push_back({1, {}, {{"observation", value}}});
       const bool ok = core::EvaluateRules(stream, "observation", {rule}, std::nullopt).empty();
       results.push_back(Result(id, ok ? "PASS" : "FAIL", ok ? "In bounds" : "Outside bounds"));
+      if (!ok) {
+        const auto number = core::BigDecimal::FromJsonNumber(value);
+        const bool below = rule.parsed_min && number < rule.parsed_min;
+        results.back()["difference"] = {{"kind", below ? "BELOW_MIN" : "ABOVE_MAX"}};
+      }
     }
   }
   return results;
