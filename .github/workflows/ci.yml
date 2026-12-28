@@ -53,11 +53,19 @@ jobs:
             }
           }
 
+      - name: Select Python for packaging and the installed kit
+        id: py
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+
       - name: Configure, Build (/W4 /WX), Test & Install
         shell: pwsh
+        env:
+          RD_PYTHON: ${{ steps.py.outputs.python-path }}
         run: |
           $ErrorActionPreference = "Stop"
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DPython3_EXECUTABLE=$env:RD_PYTHON"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build --parallel
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -68,11 +76,13 @@ jobs:
 
       - name: Try the installed workflow kit
         shell: pwsh
+        env:
+          RD_PYTHON: ${{ steps.py.outputs.python-path }}
         run: |
           $kit = "build/install_smoke/bin/rdflow.pyz"
-          python -I -S -B $kit start build/notice.py --approval
+          & $env:RD_PYTHON -I -S -B $kit start build/notice.py --approval
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -I -S -B $kit test build/notice.py --demo --out build/notice-test
+          & $env:RD_PYTHON -I -S -B $kit test build/notice.py --demo --out build/notice-test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (Test-Path build/notice-test/proof.json) { throw "Demo produced a proof" }
 
