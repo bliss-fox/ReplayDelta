@@ -4,6 +4,10 @@
 
 **ReplayDelta** 是一款支持独立验收、确定性回放与差分验证的 C++20 工具。
 
+**Can you reproduce the decision without ReplayDelta?** [Compare the verifier with plain scripts](docs/experiment-study.md) or [read the product direction](docs/PROJECT_VISION.md#independence).
+
+**把 ReplayDelta 拿走，还能得出相同的判断吗？** [复算工位仿真与斜面实测的结果](docs/experiment-study.md#recount) · [为什么保留独立工具，暂缓独立商业化](docs/PROJECT_VISION.md#independence)
+
 **First workflow check** · [Quick start](integrations/rdflow/FIRST.md) · [Five timed trials](docs/first-acceptance.md) · [Reproduce the trials](examples/first/README.md)
 
 **第一次接入** · [中文操作指南](integrations/rdflow/FIRST.zh-CN.md) · [五个新项目的实测耗时](docs/first-acceptance.md) · [复跑代码](examples/first/README.md)
@@ -27,8 +31,6 @@ Have a run export already? [Map fields and receiver records](integrations/rdflow
 已有运行记录时，可以[配置字段与收件记录](integrations/rdflow/README.md)，再[按业务单查看处理建议](docs/decisions.md)。参阅[五个项目的接入对照](docs/workflow-study.md)与[复跑指南](examples/workflows/README.md)。
 
 Compare arbitrary JSONL/JSON traces with exact arbitrary-precision tolerances and declarative rules, execute and diff real external commands, minimize failing traces into directly runnable reproductions, inspect interactive single-file HTML diff reports, and verify OrderBook/MCAP/SQLite WAL recovery or Genesis physics revisions through lean plugins on a single unified engine.
-
-[Why should an experiment outlive the tool that ran it? · 为什么实验要能离开原来的工具？](docs/PROJECT_VISION.md)
 
 ---
 
