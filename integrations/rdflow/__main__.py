@@ -2,14 +2,20 @@
 import argparse
 import sqlite3
 import subprocess
+import sys
 from pathlib import Path
 
 from .collectors import collect
 from .review import Review, read_json
+from .quick import quick
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    if len(sys.argv) > 1 and sys.argv[1] in {"start", "test", "run"}:
+        return quick(sys.argv[1:])
+    p = argparse.ArgumentParser(description=__doc__, epilog=(
+        "New workflow? Use start [--approval] to create accept.py, test to exercise a "
+        "known fault and repair, or run for one real candidate. Each has --help."))
     for key in ("plan", "mapping", "source", "out"):
         p.add_argument("--" + key, type=Path, required=True)
     p.add_argument("--plan-sha256", required=True, help="Receiver's pinned digest")

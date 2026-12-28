@@ -1,6 +1,8 @@
-# ReplayDelta v0.9.0 Design & Data Contracts
+# ReplayDelta v0.10.0 Design & Data Contracts
 
 ### Workflow acceptance boundary
+
+The optional [first-run kit](../integrations/rdflow/FIRST.md) creates an adapter for trusted code and freezes its requirements before the first observation. The native verifier remains authoritative. A controlled test must detect precisely the declared fault, keep a passing control and confirm recovery on the same inputs. It rechecks the resulting bundles offline. The local `rd.proof.v1` summary records the plan, adapter and evidence digests. It is neither a signature nor authorization to perform an action. A single candidate run returns the unmodified native exit status.
 
 The receiver owns the plan, its digest and the interpretation of observed data. Optional [rdflow collectors](../integrations/rdflow/README.md) convert exports or trusted callbacks into evidence. The [LangGraph integration](../integrations/langgraph/README.md) can also exercise an interrupted graph. Neither dependency is required to verify a bundle. The native [acceptance layer](acceptance.md) evaluates each side against the same pinned plan and produces [business decisions](decisions.md). No action is performed on the receiver. Trial scope and transfer costs are documented in the [workflow study](workflow-study.md).
 

@@ -1,0 +1,139 @@
+{
+  "measurement": "first AI-assisted acceptance on Windows x64",
+  "prebuilt_kit": {
+    "flow_sha256": "3586233e5b655ea4bafa2a6b9ec0c68ec0745f8f197f75f7ba3ab35ae099ff2d",
+    "verifier_sha256": "aa4e6402a3143407048221af979c0751acc247fc308ab1b661e7a072e7e9fdd5",
+    "python": "3.12.16",
+    "uv": "0.13.7"
+  },
+  "trials": [
+    {
+      "adapter": "smol.py",
+      "source_commit": "e31bf18292d54d7708759a6b026f88f7cf06b6cc",
+      "adapter_lines": 61,
+      "first_proof_sha256": "ca6d8886eff7fdb038d6bdfa454eabc5f750c0449483ba64775e75dbfaa2d17d",
+      "plan_sha256": "7175245efedd119a4cf90174a446e88fa1f06af510ef066119051d2ce440c08a",
+      "challenge": {
+        "case": "over",
+        "check": "service"
+      },
+      "cases": 3,
+      "upstream_selected_passed": 31,
+      "started_at": "2026-12-28T07:03:00.332282+00:00",
+      "finished_at": "2026-12-28T07:03:48.946905+00:00",
+      "elapsed_seconds": 48.6146748,
+      "stage_seconds": {
+        "checkout e31bf18292d54d7708759a6b026f88f7cf06b6cc": 8.1497684,
+        "fresh uv 3.12 env, no-cache install from checkout ready": 19.8011006,
+        "inspected ToolCallingAgent + test fixtures, chose offline parcel dispatch with local JSONL manifest": 33.5742811,
+        "driver ready; first controlled run": 47.1189753
+      },
+      "timed_adapter_sha256": "7c329413bcc0a1e16685d780f5e254ed3d7d7544d50988c0d1e41b90a71db769",
+      "published_adapter_sha256": "88ad119311f198b537aabd2c63174ecf37bf06fc447b99e423b7473d14feab1e"
+    },
+    {
+      "adapter": "autogen.py",
+      "source_commit": "8390985108cb1e3881f5f7297765758d8ad2540c",
+      "adapter_lines": 43,
+      "first_proof_sha256": "805260f4432e9bf2c0dab2c69e552235a23238e3eb134dbdfabe10072faab624",
+      "plan_sha256": "dd76c38de378d7adfb2159a0a9d333808de5b3d009098033226defcd281b64f2",
+      "challenge": {
+        "case": "refund",
+        "check": "responder"
+      },
+      "cases": 2,
+      "upstream_selected_passed": 20,
+      "started_at": "2026-12-28T07:03:10.613650+00:00",
+      "finished_at": "2026-12-28T07:03:59.836657+00:00",
+      "elapsed_seconds": 49.2230593,
+      "stage_seconds": {
+        "kit unpacked and scaffold generated": 0.3333631,
+        "checkout complete": 9.5392853,
+        "fresh install rc=0": 17.501987,
+        "selected Swarm business handoff and actual receiving speaker; upstream test_group_chat.py line 1435": 31.7119889,
+        "adapter ready; attempt trial": 48.0885518
+      },
+      "timed_adapter_sha256": "01e01a79f791f46bd8481cba8bb957c6fdb094cc708d9ebe8d96a2ad92915434",
+      "published_adapter_sha256": "01e01a79f791f46bd8481cba8bb957c6fdb094cc708d9ebe8d96a2ad92915434"
+    },
+    {
+      "adapter": "llama.py",
+      "source_commit": "cd0e61755737746598a5cfd9a96e055e28a65ad2",
+      "adapter_lines": 91,
+      "first_proof_sha256": "caa66b60acb1171b9b4ea528174495daecffc810a993297a591530204475db83",
+      "plan_sha256": "411ee9bc561111cb754c20f63eaa7e038959d0c4b5bc1fd0a7f4063cbfcde684",
+      "challenge": {
+        "case": "release-approve",
+        "check": "effect_count"
+      },
+      "cases": 2,
+      "upstream_selected_passed": 10,
+      "started_at": "2026-12-28T07:03:09.491260+00:00",
+      "finished_at": "2026-12-28T07:04:02.494958+00:00",
+      "elapsed_seconds": 53.0037543,
+      "stage_seconds": {
+        "checkout cd0e61755737746598a5cfd9a96e055e28a65ad2": 8.6238751,
+        "env ready": 19.7393489,
+        "selected streamed human review, native @step retry after lost ACK and SQLite idempotency": 34.3630019,
+        "driver ready: release-approve effect_count and release-reject control": 52.2596299
+      },
+      "timed_adapter_sha256": "d393c9e2074424446fb998ce747bde8b78c4120a86b5124494b9ba2112275624",
+      "published_adapter_sha256": "c43bcb239e1f671d1b04b86a18f37ae8b2ebcb06f8a00061f5a6cfc491dd7632"
+    },
+    {
+      "adapter": "haystack.py",
+      "source_commit": "604d2963c9cbb635af8f9d08dd5cb7aeb965c596",
+      "adapter_lines": 45,
+      "first_proof_sha256": "870621e9c7862bc22b751c4351230f944aa6521d272fd76b6d52775b8b9b9c19",
+      "plan_sha256": "d6b042ed6374c4705854093c1550a1c2ad43863b5912cf8946b36e649e469278",
+      "challenge": {
+        "case": "refund",
+        "check": "prompt"
+      },
+      "cases": 2,
+      "upstream_selected_passed": 59,
+      "started_at": "2026-12-28T07:02:53.685189+00:00",
+      "finished_at": "2026-12-28T07:03:48.264899+00:00",
+      "elapsed_seconds": 54.579766,
+      "stage_seconds": {
+        "Unpacked start kit": 5.984175,
+        "Read FIRST.md; begin upstream clone": 13.2838585,
+        "Upstream checkout ready": 21.0169942,
+        "Fresh Python 3.12 venv; install Haystack source with UV_NO_CACHE=1": 25.0387029,
+        "Source install complete": 31.0471439,
+        "Generated workflow/accept.py; inspected BM25 + PromptBuilder": 36.0381289,
+        "Design: expired refund window outranks current evidence if publication filter disabled, invoice control": 41.390398,
+        "Adapter ready; first rdflow test": 52.5804059
+      },
+      "timed_adapter_sha256": "c0d0f7436f6a7b937d6420ba17b73c1124559a54b9ca3055c6f75ee411549b6a",
+      "published_adapter_sha256": "e9a37651509d905d7121512af023cc9003c9c6faa5d723cdeebb9659afed0d41"
+    },
+    {
+      "adapter": "invoice.py",
+      "source_commit": "74792fc12acf525254508def62bf833f9493e8e9",
+      "adapter_lines": 45,
+      "first_proof_sha256": "1f167be16ce9b8b2a16efc4cb1915c48d4d74fe0047dc22e0b193c0e38f05812",
+      "plan_sha256": "b71e7f34ebd1aea831cb5ca3c895d386882159d9550c12e5ea355a312d5eb6d0",
+      "challenge": {
+        "case": "retry",
+        "check": "records"
+      },
+      "cases": 2,
+      "upstream_selected_passed": 3,
+      "started_at": "2026-12-28T07:04:59.508967+00:00",
+      "finished_at": "2026-12-28T07:06:13.082806+00:00",
+      "elapsed_seconds": 73.5739204,
+      "stage_seconds": {
+        "unpack scaffold clone complete": 1.878903,
+        "install package + test environment rc=0": 12.6536515,
+        "selected unmodified ProcessFileWorkflow from source via upstream fake; same PDF reimport after lost file hash": 37.0214899,
+        "adapter ready; attempt trial": 51.3307677,
+        "test failed trial": 52.3223511,
+        "fake imported removed File type; pinned minimum supported llama-cloud 2.4.1": 63.3450803,
+        "adapter ready; attempt trial2": 63.7474268
+      },
+      "timed_adapter_sha256": "972e4407e46dbe3c6fc1a2288dc42cf367f1cd48401ec4bff3e64fee4e8760c6",
+      "published_adapter_sha256": "972e4407e46dbe3c6fc1a2288dc42cf367f1cd48401ec4bff3e64fee4e8760c6"
+    }
+  ]
+}

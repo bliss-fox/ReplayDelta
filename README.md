@@ -4,6 +4,20 @@
 
 **ReplayDelta** 是一款支持独立验收、确定性回放与差分验证的 C++20 工具。
 
+**First workflow check** · [Quick start](integrations/rdflow/FIRST.md) · [Five timed trials](docs/first-acceptance.md) · [Reproduce the trials](examples/first/README.md)
+
+**第一次接入** · [中文操作指南](integrations/rdflow/FIRST.zh-CN.md) · [五个新项目的实测耗时](docs/first-acceptance.md) · [复跑代码](examples/first/README.md)
+
+With Python 3.10+ and the installed executable beside `rdflow.pyz`, generate a small adapter and connect your isolated workflow. The test freezes one requirement set, checks a declared fault and its repair, and rechecks both reports offline.
+
+安装时如果检测到 Python 3.10 及以上版本，`bin` 下会同时生成原生程序和 `rdflow.pyz`。在独立目录生成适配器，接入自己的隔离工作流后运行验收。只想练习时使用 `test --demo`，不会签发验收记录。
+
+```sh
+python /path/to/rdflow.pyz start
+# Edit accept.py to call the workflow.
+python /path/to/rdflow.pyz test accept.py --out trial
+```
+
 **Can an upgraded workflow finish yesterday's approvals?** Freeze what the reviewer saw, try approval and rejection on private copies, then check what reached the local sink. [Try the LangGraph upgrade](integrations/langgraph/README.md) or [review captured evidence with the native CLI](docs/acceptance.md).
 
 **升级后，昨天的审批单还能交给新版处理吗？** 保存审批人当时看到的内容，在隔离副本上分别试跑同意和拒绝，再核对本地实际收件记录。可直接使用仓库内的示例验证分流结果，无需 Genesis、模型或在线服务。

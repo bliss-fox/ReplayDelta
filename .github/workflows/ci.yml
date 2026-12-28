@@ -66,6 +66,16 @@ jobs:
           cmake --install build --prefix build/install_smoke
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Try the installed workflow kit
+        shell: pwsh
+        run: |
+          $kit = "build/install_smoke/bin/rdflow.pyz"
+          python -I -S -B $kit start build/notice.py --approval
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -I -S -B $kit test build/notice.py --demo --out build/notice-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path build/notice-test/proof.json) { throw "Demo produced a proof" }
+
       - name: CLI Smoke Check
         shell: pwsh
         run: |
@@ -148,11 +158,15 @@ jobs:
           set -e
           test "$rc" -eq 10
 
-      - name: Exercise the optional LangGraph approval integration
+      - name: Exercise the installed workflow kit and optional integrations
         if: matrix.sanitizers == 'OFF'
         working-directory: integrations/langgraph
         run: |
           set -euo pipefail
+          kit="$GITHUB_WORKSPACE/build/install_smoke/bin/rdflow.pyz"
+          python3 -I -S -B "$kit" start "$RUNNER_TEMP/example.py"
+          python3 -I -S -B "$kit" test "$RUNNER_TEMP/example.py" --demo --out "$RUNNER_TEMP/example-results"
+          test ! -e "$RUNNER_TEMP/example-results/proof.json"
           python3 -m venv "$RUNNER_TEMP/rd-approval"
           source "$RUNNER_TEMP/rd-approval/bin/activate"
           python -m pip install -r requirements.txt

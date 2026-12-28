@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ReplayDelta VERSION 0.9.0 LANGUAGES C CXX)
+project(ReplayDelta VERSION 0.10.0 LANGUAGES C CXX)
 
 include(CTest)
 include(GNUInstallDirs)
@@ -258,6 +258,17 @@ replaydelta_apply_strict_flags(replaydelta_cli)
 install(TARGETS replaydelta_cli
   RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
 )
+# Package the latest collector sources at install time, including Python-only edits.
+find_package(Python3 3.10 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+  install(CODE "
+    execute_process(
+      COMMAND \"${Python3_EXECUTABLE}\" -I -S -B \"${CMAKE_CURRENT_SOURCE_DIR}/integrations/pack.py\"
+              \"${CMAKE_CURRENT_BINARY_DIR}/rdflow.pyz\"
+      COMMAND_ERROR_IS_FATAL ANY
+    )")
+  install(FILES "${CMAKE_CURRENT_BINARY_DIR}/rdflow.pyz" DESTINATION "${CMAKE_INSTALL_BINDIR}")
+endif()
 install(DIRECTORY cases
   DESTINATION "${CMAKE_INSTALL_DATADIR}/replaydelta"
 )

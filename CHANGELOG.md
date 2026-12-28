@@ -2,7 +2,13 @@
 
 All notable changes to ReplayDelta are documented in this file.
 
-## [v0.9.0] - Unreleased
+## [v0.10.0] - Unreleased
+
+- Added a portable `rdflow.pyz` when Python 3.10+ is available at install configuration. Native-only builds remain supported.
+- Added `start`, `test` and `run` with a single-file adapter, an optional receiver pin, controlled failure and recovery checks, and offline report reproduction.
+- Documented [five timed onboarding trials](docs/first-acceptance.md) with pinned upstream examples.
+
+## [v0.9.0] - Untagged
 
 - Added optional standard-library `rdflow` collectors for file changes, archived tool or HTTP receipts and SQLite snapshots, plus a frozen mapping example.
 - Added single-action tool approvals and controlled crash recovery to the LangGraph integration.

@@ -1,5 +1,7 @@
 # rdflow · Import a workflow export
 
+To run a real workflow from a small Python adapter, start with [First workflow check](FIRST.md) or [中文指南](FIRST.zh-CN.md). The commands below import **existing** logs and retain the original CLI flags.
+
 Use a frozen plan, a saved run and an independent receiver log to check what happened after approval. The collector requires only Python 3.10+ and the standard library. It reads local files. The C++ executable makes the acceptance decision.
 
 ## Try the frozen example
