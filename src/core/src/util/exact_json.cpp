@@ -3,6 +3,7 @@
 #include "replaydelta/core/util/decimal.hpp"
 
 #include <cstdint>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -72,7 +73,7 @@ void append_json(const Json& v, int indent, size_t depth, std::string& out) {
 
 } // namespace
 
-Json ParseExactJson(std::string_view text) {
+static Json parse_document(std::string_view text, bool unique_keys) {
   if (text.find('\0') != std::string_view::npos) return Json::value_t::discarded;
   // Keep native integer parsing on the fast path. Feed one finite float to the
   // DOM parser per decimal or wide integer, then restore the corresponding
@@ -103,16 +104,38 @@ Json ParseExactJson(std::string_view text) {
       ++i;
     }
   }
-  if (numbers.empty()) return Json::parse(text, nullptr, false);
+  if (numbers.empty() && !unique_keys) return Json::parse(text, nullptr, false);
   masked.append(text.substr(copied));
   size_t next = 0;
-  auto restore = [&](int, Json::parse_event_t event, Json& v) {
+  std::vector<std::set<std::string>> keys;
+  struct InvalidDocument {};
+  auto restore = [&](int depth, Json::parse_event_t event, Json& v) {
+    if (unique_keys) {
+      if (depth > 128) throw InvalidDocument{};
+      if (event == Json::parse_event_t::object_start) keys.emplace_back();
+      if (event == Json::parse_event_t::object_end) keys.pop_back();
+      if (event == Json::parse_event_t::key && !keys.back().insert(v.get<std::string>()).second) {
+        throw InvalidDocument{};
+      }
+    }
     if (event == Json::parse_event_t::value && v.is_number_float()) {
       v = std::move(numbers.at(next++));
     }
     return true;
   };
-  return Json::parse(masked, restore, false);
+  try {
+    return Json::parse(masked, restore, false);
+  } catch (const InvalidDocument&) {
+    return Json::value_t::discarded;
+  }
+}
+
+Json ParseExactJson(std::string_view text) {
+  return parse_document(text, false);
+}
+
+Json ParseUniqueJson(std::string_view text) {
+  return parse_document(text, true);
 }
 
 bool IsJsonNumber(const Json& value) noexcept {

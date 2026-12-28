@@ -2,6 +2,13 @@
 
 All notable changes to ReplayDelta are documented in this file.
 
+## [v0.8.0] - Unreleased
+
+- Added `verify` with receiver-pinned plans, exact generic checks, approval decisions, optional baseline analysis and offline re-evaluation of explicit evidence bundles.
+- Added a bilingual offline acceptance report with case findings and pending-task recommendations. Existing `rd.report.v2` comparisons and TraceDesk exports retain their contracts.
+- Added an optional LangGraph SQLite adapter and a runnable upgrade, process interruption and retry exercise. The native tool can verify the supplied approval and recovery examples on its own.
+- Added `reduce --preserve-incident` for external traces with a specific rule violation.
+
 ## [v0.7.1] - 2026-12-26
 
 This patch protects replay inputs and preserves exact comparison evidence in JSON and HTML reports.

@@ -5,6 +5,7 @@
 #include "cmd_orderbook.hpp"
 #include "cmd_reduce.hpp"
 #include "cmd_run.hpp"
+#include "cmd_verify.hpp"
 
 #include <exception>
 #include <iostream>
@@ -12,7 +13,7 @@
 #include <vector>
 
 #ifndef REPLAYDELTA_VERSION
-#define REPLAYDELTA_VERSION "0.7.1"
+#define REPLAYDELTA_VERSION "0.8.0"
 #endif
 
 #ifndef REPLAYDELTA_GIT_COMMIT
@@ -33,16 +34,18 @@ void print_usage() {
   std::cout << "ReplayDelta v" << REPLAYDELTA_VERSION << " — Deterministic Replay & Differential Verification\n\n"
             << "Usage: replaydelta <command> [options]\n\n"
             << "Commands:\n"
+            << "  verify            Evaluate evidence against a receiver-owned plan (optional baseline)\n"
             << "  diff              Compare two JSONL/JSON trace files with tolerances & declarative rules\n"
             << "  run               Execute baseline & candidate commands and compare their outputs\n"
             << "  reduce            Minimize a failing trace into a directly runnable reproduction file\n"
             << "  orderbook         Built-in OrderBook/MCAP diff and SQLite WAL recovery verification\n"
             << "  genesis           Compare two Genesis world_release revisions with causal isolation\n"
-            << "  export-tracedesk  Export any report.json to TraceDesk (Genesis/runs.json + report)\n\n"
+            << "  export-tracedesk  Export an rd.report.v2 comparison to TraceDesk\n\n"
             << "Global Flags:\n"
             << "  -V, --version     Show version and build commit\n"
             << "  -h, --help        Show this help message (use '<command> --help' for details)\n\n"
             << "Exit Codes:\n"
+            << "  verify: 0 candidate passes, 11 fails, 12 unknown or changed, 2 error\n"
             << "  0   MATCH           Comparable outputs match within tolerances; 0 rule violations\n"
             << "  10  DIFF            Comparable outputs diverge beyond tolerances; 0 rule violations\n"
             << "  11  RULE_VIOLATION  One or both sides violated an invariant or declarative rule\n"
@@ -72,6 +75,9 @@ int main(int argc, char** argv) {
       return 0;
     }
 
+    if (cmd == "verify") {
+      return replaydelta::cli::HandleVerifyCommand(args);
+    }
     if (cmd == "diff") {
       return replaydelta::cli::HandleDiffCommand(args);
     }

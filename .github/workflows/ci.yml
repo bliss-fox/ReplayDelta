@@ -148,6 +148,17 @@ jobs:
           set -e
           test "$rc" -eq 10
 
+      - name: Exercise the optional LangGraph approval integration
+        if: matrix.sanitizers == 'OFF'
+        working-directory: integrations/langgraph
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/rd-approval"
+          source "$RUNNER_TEMP/rd-approval/bin/activate"
+          python -m pip install -r requirements.txt
+          export REPLAYDELTA_EXE="$GITHUB_WORKSPACE/build/replaydelta"
+          python -B -m unittest -v
+
       - name: Lean Core Build & Test (ORDERBOOK=OFF, RECOVERY=OFF)
         if: matrix.sanitizers == 'OFF'
         env:

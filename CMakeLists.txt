@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ReplayDelta VERSION 0.7.1 LANGUAGES C CXX)
+project(ReplayDelta VERSION 0.8.0 LANGUAGES C CXX)
 
 include(CTest)
 include(GNUInstallDirs)
@@ -207,6 +207,18 @@ target_link_libraries(replaydelta_tracedesk PUBLIC
 )
 replaydelta_apply_strict_flags(replaydelta_tracedesk)
 
+add_library(replaydelta_acceptance STATIC
+  src/acceptance/src/verify.cpp
+  src/acceptance/src/checks.cpp
+  src/acceptance/src/html.cpp
+  src/adapters/approval/approval.cpp
+)
+target_include_directories(replaydelta_acceptance
+  PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/acceptance/include"
+  PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(replaydelta_acceptance PUBLIC replaydelta_core)
+replaydelta_apply_strict_flags(replaydelta_acceptance)
+
 # ---------------------------------------------------------------------------
 # CLI executable
 # ---------------------------------------------------------------------------
@@ -218,10 +230,12 @@ add_executable(replaydelta_cli
   src/cli/cmd_orderbook.cpp
   src/cli/cmd_genesis.cpp
   src/cli/cmd_export.cpp
+  src/cli/cmd_verify.cpp
   src/cli/main.cpp
 )
 set_target_properties(replaydelta_cli PROPERTIES OUTPUT_NAME "replaydelta")
 target_link_libraries(replaydelta_cli PRIVATE
+  replaydelta_acceptance
   replaydelta_core
   replaydelta_genesis
   replaydelta_tracedesk
@@ -247,6 +261,11 @@ install(TARGETS replaydelta_cli
 install(DIRECTORY cases
   DESTINATION "${CMAKE_INSTALL_DATADIR}/replaydelta"
 )
+install(DIRECTORY integrations/langgraph
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/replaydelta/integrations"
+  FILES_MATCHING PATTERN "*.py" PATTERN "*.txt" PATTERN "*.md" PATTERN "__pycache__" EXCLUDE)
+install(DIRECTORY docs DESTINATION "${CMAKE_INSTALL_DATADIR}/replaydelta"
+  FILES_MATCHING PATTERN "*.md")
 install(FILES LICENSE README.md CHANGELOG.md
   DESTINATION "${CMAKE_INSTALL_DOCDIR}"
 )
@@ -287,6 +306,9 @@ if(BUILD_TESTING)
     tests/test_html_and_report.cpp
     tests/test_genesis_and_tracedesk.cpp
     tests/test_cli_smoke.cpp
+    tests/test_acceptance.cpp
+    tests/test_acceptance_html.cpp
+    tests/test_incident_reduction.cpp
   )
   if(REPLAYDELTA_ENABLE_ORDERBOOK)
     list(APPEND _rd_test_sources tests/test_orderbook_and_recovery.cpp)
@@ -297,6 +319,7 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_SOURCE_DIR}/tests"
   )
   target_link_libraries(replaydelta_tests PRIVATE
+    replaydelta_acceptance
     replaydelta_core
     replaydelta_genesis
     replaydelta_tracedesk
@@ -326,4 +349,5 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME genesis_and_tracedesk COMMAND replaydelta_tests "[genesis_tracedesk]")
   add_test(NAME cli_smoke COMMAND replaydelta_tests "[cli_smoke]")
+  add_test(NAME independent_acceptance COMMAND replaydelta_tests "[acceptance]")
 endif()

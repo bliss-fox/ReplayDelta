@@ -1,8 +1,12 @@
 # ReplayDelta
 
-**ReplayDelta** is a lean, self-contained C++20 deterministic replay and differential verification tool.
+**ReplayDelta** is a C++20 tool for independent acceptance, deterministic replay and differential verification.
 
-**ReplayDelta** 是一款精简、开箱即用的 C++20 确定性回放与差分验证工具。
+**ReplayDelta** 是一款支持独立验收、确定性回放与差分验证的 C++20 工具。
+
+**Can an upgraded workflow finish yesterday's approvals?** Freeze what the reviewer saw, try approval and rejection on private copies, then check what reached the local sink. [Try the LangGraph upgrade](integrations/langgraph/README.md) or [review captured evidence with the native CLI](docs/acceptance.md).
+
+**升级后，昨天的审批单还能交给新版处理吗？** 保存审批人当时看到的内容，在隔离副本上分别试跑同意和拒绝，再核对本地实际收件记录。可直接使用仓库内的示例验证分流结果，无需 Genesis、模型或在线服务。
 
 Compare arbitrary JSONL/JSON traces with exact arbitrary-precision tolerances and declarative rules, execute and diff real external commands, minimize failing traces into directly runnable reproductions, inspect interactive single-file HTML diff reports, and verify OrderBook/MCAP/SQLite WAL recovery or Genesis physics revisions through lean plugins on a single unified engine.
 
@@ -69,7 +73,7 @@ The workflow downloads the archive and `SHA256SUMS.txt` on each native runner. I
 
 ---
 
-## Commands (6 Orthogonal Subcommands)
+## Commands
 
 ### 1. `diff` — Zero-Boilerplate JSONL / JSON Diff + Declarative Rules
 
@@ -109,6 +113,8 @@ If `{output}` is omitted, each command's `stdout` is parsed directly as a JSONL/
 Keep source files separate from generated outputs. With `--out-dir`, a command using `{output}` writes to `baseline_output.jsonl` or `candidate_output.jsonl` in that directory. ReplayDelta checks both destinations before starting either program and returns exit 2 on a conflict.
 
 ### 3. `reduce` — Runnable Trace Minimization
+
+Use [`--preserve-incident`](docs/incident-reduction.md) to keep the same side, rule, request and triggering event when minimizing an external-command trace.
 
 Minimizes a failing trace with dependency-aware `ddmin` and writes a **directly runnable minimal trace file** (re-verified before returning):
 
@@ -155,7 +161,7 @@ Recursively extracts arbitrary parameters (`design`, `geometry`, `simulation`, `
   --export-tracedesk out/tracedesk
 ```
 
-### 6. `export-tracedesk` — Export Any Report to TraceDesk
+### 6. `export-tracedesk` — Export an `rd.report.v2` Comparison to TraceDesk
 
 ```bash
 ./build/replaydelta export-tracedesk \
@@ -165,9 +171,20 @@ Recursively extracts arbitrary parameters (`design`, `geometry`, `simulation`, `
 
 Writes `Genesis/runs.json` (schema 1), `ReplayDelta/report.json`, and `ReplayDelta/report.html`. The manifest sets `closed` to true only for complete, comparable runs.
 
+### 7. `verify` — Independent acceptance
+
+Run from the repository root with fresh output directories. The first example intentionally exits 11. Open `out/review/report.html` to see one regression and one defect shared by both builds. The second example verifies the repair without a baseline and exits 0.
+
+```bash
+./build/replaydelta verify --plan cases/approval/plan.json --baseline cases/approval/baseline.json --candidate cases/approval/candidate.json --out-dir out/review --bundle
+./build/replaydelta verify --plan cases/approval/plan.json --candidate cases/approval/fixed.json --out-dir out/repair
+```
+
+The receiver sets the plan. `verify` returns 0 for `PASS`, 11 for `FAIL`, 12 for `UNKNOWN` or `CHANGED` and 2 for an error. Its [acceptance report](docs/acceptance.md) uses `rd.acceptance.v1`. The optional [LangGraph integration](integrations/langgraph/README.md) collects observations. The [order recovery example](cases/acceptance_recovery/README.md) uses the same verifier with generic checks.
+
 ---
 
-## Exit Codes
+## Comparison Exit Codes
 
 | Exit Code | Verdict | Meaning |
 | --- | --- | --- |

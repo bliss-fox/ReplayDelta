@@ -1,0 +1,40 @@
+{
+  "schema_version": "rd.evidence.v1",
+  "plan_id": "synthetic-fill-recovery",
+  "revision": "1",
+  "plan_sha256": "e3739efd5d72f64347db00ad4f9966268ef1f6a40b5bc043c53108050f9b0e98",
+  "run_id": "synthetic-candidate",
+  "complete": true,
+  "cases": [
+    {
+      "id": "equal-fills-after-restart",
+      "input": {
+        "before_restart": [
+          {"order": "A", "fill": "a1", "qty": 3},
+          {"order": "B", "fill": "b1", "qty": 3}
+        ],
+        "after_restart": []
+      },
+      "observed": {
+        "ledger": {
+          "filled": {"A": 3, "B": 3},
+          "fills": {
+            "a1": {"order": "B", "qty": 3},
+            "b1": {"order": "A", "qty": 3}
+          }
+        }
+      }
+    },
+    {
+      "id": "redelivery-after-restart",
+      "input": {
+        "before_restart": [{"order": "C", "fill": "c1", "qty": 2}],
+        "after_restart": [{"order": "C", "fill": "c1", "qty": 2}]
+      },
+      "observed": {
+        "journal": {"C": {"c1": {"entries": 2}}},
+        "ledger": {"filled": {"C": 4}}
+      }
+    }
+  ]
+}

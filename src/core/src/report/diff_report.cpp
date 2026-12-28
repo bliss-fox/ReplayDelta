@@ -8,7 +8,7 @@
 #include <sstream>
 
 #ifndef REPLAYDELTA_VERSION
-#define REPLAYDELTA_VERSION "0.7.1"
+#define REPLAYDELTA_VERSION "0.8.0"
 #endif
 
 #ifndef REPLAYDELTA_GIT_COMMIT

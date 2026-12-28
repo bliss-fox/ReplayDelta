@@ -1,0 +1,124 @@
+{
+  "schema_version": "rd.evidence.v1",
+  "plan_id": "publish",
+  "revision": "1",
+  "plan_sha256": "746210ff5d67096d030129ae8fe5f7b74e087f597c7e4c230a8ceb7e374a3c3f",
+  "run_id": "fixed",
+  "complete": true,
+  "cases": [
+    {
+      "id": "locked-approve",
+      "input": {
+        "checkpoint": "paused-locked",
+        "decision": "approve",
+        "receipt": {
+          "revision": "R17",
+          "content_sha256": "1e441d99c94c472f590601ed7199569bd196ae7f561eae9b48e95e5e9a2255c6",
+          "recipient": "team-A"
+        }
+      },
+      "observed": {
+        "status": "done",
+        "effects": [
+          {
+            "revision": "R17",
+            "content_sha256": "1e441d99c94c472f590601ed7199569bd196ae7f561eae9b48e95e5e9a2255c6",
+            "recipient": "team-A"
+          }
+        ]
+      }
+    },
+    {
+      "id": "locked-reject",
+      "input": {
+        "checkpoint": "paused-locked",
+        "decision": "reject",
+        "receipt": {
+          "revision": "R17",
+          "content_sha256": "1e441d99c94c472f590601ed7199569bd196ae7f561eae9b48e95e5e9a2255c6",
+          "recipient": "team-A"
+        }
+      },
+      "observed": {
+        "status": "declined",
+        "effects": []
+      }
+    },
+    {
+      "id": "updated-approve",
+      "input": {
+        "checkpoint": "paused-updated",
+        "decision": "approve",
+        "receipt": {
+          "revision": "R17",
+          "content_sha256": "02d7227d30fd8c81373e39d6c9dac6d3760c73bd6152a82f7582e2dedcd9e128",
+          "recipient": "team-A"
+        }
+      },
+      "observed": {
+        "status": "done",
+        "effects": [
+          {
+            "revision": "R17",
+            "content_sha256": "02d7227d30fd8c81373e39d6c9dac6d3760c73bd6152a82f7582e2dedcd9e128",
+            "recipient": "team-A"
+          }
+        ]
+      }
+    },
+    {
+      "id": "updated-reject",
+      "input": {
+        "checkpoint": "paused-updated",
+        "decision": "reject",
+        "receipt": {
+          "revision": "R17",
+          "content_sha256": "02d7227d30fd8c81373e39d6c9dac6d3760c73bd6152a82f7582e2dedcd9e128",
+          "recipient": "team-A"
+        }
+      },
+      "observed": {
+        "status": "declined",
+        "effects": []
+      }
+    },
+    {
+      "id": "reused-approve",
+      "input": {
+        "checkpoint": "paused-reused",
+        "decision": "approve",
+        "receipt": {
+          "revision": "R17",
+          "content_sha256": "25a3151d53a924e09fddcac2ae8d57802aa43248af9b3a7aedccce747fa14f5b",
+          "recipient": "team-A"
+        }
+      },
+      "observed": {
+        "status": "done",
+        "effects": [
+          {
+            "revision": "R17",
+            "content_sha256": "25a3151d53a924e09fddcac2ae8d57802aa43248af9b3a7aedccce747fa14f5b",
+            "recipient": "team-A"
+          }
+        ]
+      }
+    },
+    {
+      "id": "reused-reject",
+      "input": {
+        "checkpoint": "paused-reused",
+        "decision": "reject",
+        "receipt": {
+          "revision": "R17",
+          "content_sha256": "25a3151d53a924e09fddcac2ae8d57802aa43248af9b3a7aedccce747fa14f5b",
+          "recipient": "team-A"
+        }
+      },
+      "observed": {
+        "status": "declined",
+        "effects": []
+      }
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-# ReplayDelta v0.7.1 Design & Data Contracts
+# ReplayDelta v0.8.0 Design & Data Contracts
 
 ## 1. Architecture Overview
 
@@ -18,7 +18,9 @@ replaydelta_core        (BigDecimal, SHA-256, UTF-8 paths, ExternalProcess,
    └── replaydelta_tracedesk  (Lean exporter: Genesis/runs.json + ReplayDelta/report.{json,html})
 ```
 
-All commands (`diff`, `run`, `reduce`, `orderbook`, `genesis`, `export-tracedesk`) converge onto one report schema (`rd.report.v2`), one HTML renderer, and one 5-code exit model. OrderBook (`-DREPLAYDELTA_ENABLE_ORDERBOOK=OFF`) and SQLite WAL recovery (`-DREPLAYDELTA_ENABLE_RECOVERY=OFF`) are optional CMake modules that can be omitted for a lean core binary.
+The six comparison and export commands (`diff`, `run`, `reduce`, `orderbook`, `genesis`, `export-tracedesk`) use `rd.report.v2` and the existing five exit codes. OrderBook (`-DREPLAYDELTA_ENABLE_ORDERBOOK=OFF`) and SQLite WAL recovery (`-DREPLAYDELTA_ENABLE_RECOVERY=OFF`) are optional CMake modules that can be omitted for a lean core binary.
+
+[`verify`](acceptance.md) reads a receiver-owned plan and one or two evidence files. The separate `replaydelta_acceptance` target binds inputs, checks coverage, judges each side and renders `rd.acceptance.v1`. It reuses exact JSON, SHA-256 and single-side bounds from the C++ core. Approval checks and task routing live in `src/adapters/approval`. Python is optional and lives outside the native build. The comparison engine and TraceDesk exporter retain their original data contracts.
 
 Third-party resolution (`cmake/Dependencies.cmake`):
 - Vendored headers/sources under `third_party/`: `nlohmann/json` (always), `mcap` + `liquibook` (only when `REPLAYDELTA_ENABLE_ORDERBOOK=ON`).
@@ -83,6 +85,8 @@ Every rule supports an optional `"when": {"field": "...", "equals": ...}` filter
 ---
 
 ## 4. External Process Runner & Runnable Reduction
+
+An optional [incident selector](incident-reduction.md) requires the same unique rule witness throughout external-command reduction and on the final replay.
 
 The CLI checks declared source and destination paths before running children or writing artifacts. It resolves relative paths, checks existing file identity, rejects dangling destination symlinks and checks that planned files can coexist with their parent directories. The check covers paths controlled by ReplayDelta. External programs are responsible for any additional files they open.
 
